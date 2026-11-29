@@ -1,0 +1,6 @@
+{
+  "name": "RoomForge",
+  "description": "Браузерный 2D/3D редактор планировок помещений и торговых этажей по сканированным PDF-чертежам или с нуля.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

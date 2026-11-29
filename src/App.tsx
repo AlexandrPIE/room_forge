@@ -1,0 +1,1595 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Camera,
+  FilePlus2,
+  FileUp,
+  FolderOpen,
+  Layers,
+  Redo2,
+  Save,
+  Undo2,
+} from 'lucide-react';
+import { ConfirmDialog } from './components/ConfirmDialog';
+import { Editor2D } from './components/Editor2D';
+import { PdfImportModal } from './components/PdfImportModal';
+import { PropertiesPanel } from './components/PropertiesPanel';
+import { StartScreen } from './components/StartScreen';
+import { ToolbarSidebar } from './components/ToolbarSidebar';
+import { Viewer3D, type Viewer3DHandle } from './components/Viewer3D';
+import { createBlankProject, createDemoMallProject } from './model/defaults';
+import type {
+  DetectedWallSegment,
+  Point2D,
+  RecognitionMode,
+  RecognitionProposal,
+  ToolMode,
+  ValidationResult,
+  ViewMode,
+} from './model/types';
+import { useProjectStore } from './model/useProjectStore';
+import {
+  loadPdfFromBuffer,
+  loadPdfFromFile,
+  type LoadedPdfSession,
+} from './pdf/pdfImporter';
+import { runWallRecognition } from './recognition/recognitionService';
+import {
+  sanitizeProjectFilename,
+  serializeProject,
+  triggerFileDownload,
+  validateAndParseProject,
+} from './storage/serializer';
+import {
+  computeSidebarDragOutcome,
+  computeSplitRatio,
+} from './utils/workspaceLayout';
+
+type PendingConfirm =
+  | { kind: 'replace-project'; title: string; message: string; onProceed: () => void }
+  | { kind: 'delete-wall'; wallId: string; openingCount: number }
+  | { kind: 'recalibrate'; pointA: Point2D; pointB: Point2D; distanceMeters: number }
+  | null;
+
+type RecognitionEditAction =
+  | { kind: 'erase-auto'; segmentId: string }
+  | { kind: 'add-manual'; segment: DetectedWallSegment }
+  | { kind: 'remove-manual'; segment: DetectedWallSegment }
+  | {
+      kind: 'move-auto';
+      segmentId: string;
+      prevOverride: { start: Point2D; end: Point2D } | undefined;
+    }
+  | {
+      kind: 'move-manual';
+      segmentId: string;
+      prevStart: Point2D;
+      prevEnd: Point2D;
+    };
+
+const TOOL_LABELS_RU: Record<ToolMode, string> = {
+  select: 'Выбор',
+  wall: 'Стена',
+  door: 'Дверь',
+  window: 'Окно',
+  'wall-edit': 'Правка стен',
+  measure: 'Линейка',
+  object: 'Размещение объекта',
+  calibrate: 'Калибровка масштаба',
+  pan: 'Перемещение вида',
+};
+
+function getInitialScreen(): { screen: 'start' | 'workspace'; initialProject: 'blank' | 'demo' } {
+  if (typeof window === 'undefined') {
+    return { screen: 'start', initialProject: 'blank' };
+  }
+  const params = new URLSearchParams(window.location.search);
+  const autostart = params.get('autostart');
+  if (autostart === '1' || autostart === 'demo') {
+    return { screen: 'workspace', initialProject: 'demo' };
+  }
+  if (autostart === 'blank') {
+    return { screen: 'workspace', initialProject: 'blank' };
+  }
+  return { screen: 'start', initialProject: 'blank' };
+}
+
+export default function App() {
+  const initialCfg = useRef(getInitialScreen()).current;
+  const [screen, setScreen] = useState<'start' | 'workspace'>(initialCfg.screen);
+  const [viewMode, setViewMode] = useState<ViewMode>('split');
+  const [snapEnabled, setSnapEnabled] = useState(true);
+  const [showBackground, setShowBackground] = useState(true);
+  const [backgroundOpacity, setBackgroundOpacity] = useState(0.7);
+
+  // Состояние сворачиваемых/изменяемых боковых сайдбаров и ширины 2D+3D видов
+  const [leftSidebarWidth, setLeftSidebarWidth] = useState(248);
+  const [rightSidebarWidth, setRightSidebarWidth] = useState(280);
+  const [leftPinned, setLeftPinned] = useState(true);
+  const [rightPinned, setRightPinned] = useState(true);
+  const [leftHovered, setLeftHovered] = useState(false);
+  const [rightHovered, setRightHovered] = useState(false);
+  const [splitRatio, setSplitRatio] = useState(0.5);
+  const [isDraggingSplit, setIsDraggingSplit] = useState(false);
+  const [sidebarDrag, setSidebarDrag] = useState<{
+    side: 'left' | 'right';
+    wasPinned: boolean;
+    previewWidth: number;
+    willCollapse: boolean;
+  } | null>(null);
+
+  const workspaceAreaRef = useRef<HTMLDivElement>(null);
+  const mainViewportRef = useRef<HTMLElement>(null);
+  const leftHoverTimerRef = useRef<number | null>(null);
+  const rightHoverTimerRef = useRef<number | null>(null);
+
+  const clearHoverTimer = useCallback((side: 'left' | 'right') => {
+    const ref = side === 'left' ? leftHoverTimerRef : rightHoverTimerRef;
+    if (ref.current !== null) {
+      window.clearTimeout(ref.current);
+      ref.current = null;
+    }
+  }, []);
+
+  const openHoverSidebar = useCallback(
+    (side: 'left' | 'right') => {
+      clearHoverTimer(side);
+      if (side === 'left') setLeftHovered(true);
+      else setRightHovered(true);
+    },
+    [clearHoverTimer],
+  );
+
+  const scheduleCloseHoverSidebar = useCallback(
+    (side: 'left' | 'right') => {
+      clearHoverTimer(side);
+      const ref = side === 'left' ? leftHoverTimerRef : rightHoverTimerRef;
+      ref.current = window.setTimeout(() => {
+        ref.current = null;
+        if (side === 'left') setLeftHovered(false);
+        else setRightHovered(false);
+      }, 180);
+    },
+    [clearHoverTimer],
+  );
+
+  useEffect(() => {
+    return () => {
+      if (leftHoverTimerRef.current !== null) window.clearTimeout(leftHoverTimerRef.current);
+      if (rightHoverTimerRef.current !== null) window.clearTimeout(rightHoverTimerRef.current);
+    };
+  }, []);
+
+  const startSidebarDrag = useCallback(
+    (side: 'left' | 'right', e: React.PointerEvent, startedFromEdgeStrip: boolean) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const areaEl = workspaceAreaRef.current;
+      if (!areaEl) return;
+
+      clearHoverTimer(side);
+      const wasPinned = side === 'left' ? leftPinned : rightPinned;
+      const currentWidth = side === 'left' ? leftSidebarWidth : rightSidebarWidth;
+      const startX = e.clientX;
+      const rect = areaEl.getBoundingClientRect();
+
+      const initialOutcome = computeSidebarDragOutcome({
+        side,
+        wasPinned,
+        startX,
+        currentX: e.clientX,
+        containerLeft: rect.left,
+        containerWidth: rect.width,
+        currentWidth,
+        startedFromEdgeStrip,
+      });
+
+      setSidebarDrag({
+        side,
+        wasPinned,
+        previewWidth: wasPinned ? currentWidth : initialOutcome.previewWidth,
+        willCollapse: false,
+      });
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+
+      const onMove = (ev: PointerEvent) => {
+        const liveRect = areaEl.getBoundingClientRect();
+        const outcome = computeSidebarDragOutcome({
+          side,
+          wasPinned,
+          startX,
+          currentX: ev.clientX,
+          containerLeft: liveRect.left,
+          containerWidth: liveRect.width,
+          currentWidth,
+          startedFromEdgeStrip,
+        });
+        setSidebarDrag({
+          side,
+          wasPinned,
+          previewWidth: outcome.previewWidth,
+          willCollapse: outcome.willCollapse,
+        });
+        if (wasPinned && outcome.pinned) {
+          if (side === 'left') setLeftSidebarWidth(outcome.width);
+          else setRightSidebarWidth(outcome.width);
+        }
+      };
+
+      const onUp = (ev: PointerEvent) => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+
+        const finalRect = areaEl.getBoundingClientRect();
+        const outcome = computeSidebarDragOutcome({
+          side,
+          wasPinned,
+          startX,
+          currentX: ev.clientX,
+          containerLeft: finalRect.left,
+          containerWidth: finalRect.width,
+          currentWidth,
+          startedFromEdgeStrip,
+        });
+
+        setSidebarDrag(null);
+        if (side === 'left') {
+          setLeftPinned(outcome.pinned);
+          if (outcome.pinned) {
+            setLeftSidebarWidth(outcome.width);
+          }
+          setLeftHovered(false);
+        } else {
+          setRightPinned(outcome.pinned);
+          if (outcome.pinned) {
+            setRightSidebarWidth(outcome.width);
+          }
+          setRightHovered(false);
+        }
+      };
+
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    },
+    [clearHoverTimer, leftPinned, rightPinned, leftSidebarWidth, rightSidebarWidth],
+  );
+
+  const startSplitDrag = useCallback((e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const mainEl = mainViewportRef.current;
+    if (!mainEl) return;
+
+    setIsDraggingSplit(true);
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+
+    const onMove = (ev: PointerEvent) => {
+      const rect = mainEl.getBoundingClientRect();
+      setSplitRatio(computeSplitRatio(ev.clientX, rect.left, rect.width));
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      setIsDraggingSplit(false);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }, []);
+
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState('');
+
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [busyMessage, setBusyMessage] = useState<string | null>(null);
+
+  const [pdfSession, setPdfSession] = useState<LoadedPdfSession | null>(null);
+  const [isRasterizingPdf, setIsRasterizingPdf] = useState(false);
+
+  const [isRecognizing, setIsRecognizing] = useState(false);
+  const [recognitionMode, setRecognitionMode] = useState<RecognitionMode>('balanced');
+  const [recognitionProposal, setRecognitionProposal] = useState<RecognitionProposal | null>(null);
+  const [erasedRecognitionIds, setErasedRecognitionIds] = useState<string[]>([]);
+  const [manualRecognitionSegments, setManualRecognitionSegments] = useState<DetectedWallSegment[]>(
+    [],
+  );
+  const [proposalOverrides, setProposalOverrides] = useState<
+    Record<string, { start: Point2D; end: Point2D }>
+  >({});
+  const [selectedProposalId, setSelectedProposalId] = useState<string | null>(null);
+  const [recognitionHistory, setRecognitionHistory] = useState<RecognitionEditAction[]>([]);
+  const recognitionAbortRef = useRef<AbortController | null>(null);
+
+  const clearRecognitionState = useCallback(() => {
+    setRecognitionProposal(null);
+    setErasedRecognitionIds([]);
+    setManualRecognitionSegments([]);
+    setProposalOverrides({});
+    setSelectedProposalId(null);
+    setRecognitionHistory([]);
+  }, []);
+
+  const activeProposalSegments = useMemo<Array<DetectedWallSegment & { isManual: boolean }>>(() => {
+    if (!recognitionProposal) return [];
+    const erasedSet = new Set(erasedRecognitionIds);
+    const autoSegs = recognitionProposal.segments
+      .filter((s) => !erasedSet.has(s.id))
+      .map((s) => {
+        const ov = proposalOverrides[s.id];
+        return {
+          ...s,
+          start: ov ? ov.start : s.start,
+          end: ov ? ov.end : s.end,
+          isManual: false,
+        };
+      });
+    const manualSegs = manualRecognitionSegments.map((s) => ({ ...s, isManual: true }));
+    return [...autoSegs, ...manualSegs];
+  }, [recognitionProposal, erasedRecognitionIds, proposalOverrides, manualRecognitionSegments]);
+
+  const selectedProposalSegment = useMemo<
+    (DetectedWallSegment & { isManual: boolean }) | null
+  >(() => {
+    if (!selectedProposalId) return null;
+    return activeProposalSegments.find((s) => s.id === selectedProposalId) ?? null;
+  }, [activeProposalSegments, selectedProposalId]);
+
+  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm>(null);
+  const [pendingPngExport, setPendingPngExport] = useState(false);
+
+  const pdfInputRef = useRef<HTMLInputElement>(null);
+  const jsonInputRef = useRef<HTMLInputElement>(null);
+  const viewer3DRef = useRef<Viewer3DHandle>(null);
+
+  const store = useProjectStore(
+    initialCfg.initialProject === 'demo'
+      ? createDemoMallProject()
+      : createBlankProject('Новый проект'),
+  );
+
+  // Предупреждение браузера при закрытии вкладки с несохранёнными изменениями
+  useEffect(() => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      if (screen === 'workspace' && store.isDirty) {
+        e.preventDefault();
+        e.returnValue = '';
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [screen, store.isDirty]);
+
+  const showNotice = useCallback((msg: string) => {
+    setStatusNotice(msg);
+    setErrorBanner(null);
+  }, []);
+
+  useEffect(() => {
+    if (!statusNotice) return;
+    const t = window.setTimeout(() => setStatusNotice(null), 5000);
+    return () => clearTimeout(t);
+  }, [statusNotice]);
+
+  // Освобождение PDF-сессии при закрытии модального окна
+  const closePdfSession = useCallback(async () => {
+    if (pdfSession) {
+      try {
+        await pdfSession.dispose();
+      } catch {
+        // Игнорируем повторное освобождение
+      }
+      setPdfSession(null);
+    }
+  }, [pdfSession]);
+
+  // Защита от потери несохранённых изменений перед заменой проекта
+  const guardUnsavedChanges = useCallback(
+    (title: string, message: string, onProceed: () => void) => {
+      if (screen === 'workspace' && store.isDirty) {
+        setPendingConfirm({ kind: 'replace-project', title, message, onProceed });
+      } else {
+        onProceed();
+      }
+    },
+    [screen, store.isDirty],
+  );
+
+  // --- Операции с проектом ---
+  const handleNewProject = useCallback(() => {
+    guardUnsavedChanges(
+      'Создать новый пустой проект?',
+      'В текущем проекте есть несохранённые изменения. Они будут потеряны, если не сохранить файл заранее.',
+      () => {
+        clearRecognitionState();
+        store.createNewBlank('Новый проект');
+        setScreen('workspace');
+        setViewMode('2d');
+        showNotice('Создан пустой проект в метрической системе координат (1 ед. = 1 м).');
+      },
+    );
+  }, [guardUnsavedChanges, clearRecognitionState, store, showNotice]);
+
+  const handleLoadDemoProject = useCallback(() => {
+    guardUnsavedChanges(
+      'Открыть демонстрационный проект?',
+      'Текущие несохранённые изменения будут заменены демонстрационным проектом секции торгового центра.',
+      () => {
+        clearRecognitionState();
+        store.loadDemoProject();
+        setScreen('workspace');
+        setViewMode('split');
+        showNotice('Загружен демонстрационный проект: секция торгового центра.');
+      },
+    );
+  }, [guardUnsavedChanges, clearRecognitionState, store, showNotice]);
+
+  const handleTriggerPdfUpload = useCallback(() => {
+    setErrorBanner(null);
+    if (pdfInputRef.current) {
+      pdfInputRef.current.value = '';
+      pdfInputRef.current.click();
+    }
+  }, []);
+
+  const handlePdfFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setErrorBanner(null);
+    setBusyMessage(`Чтение PDF «${file.name}»...`);
+    try {
+      const session = await loadPdfFromFile(file);
+      setPdfSession(session);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Не удалось открыть PDF-файл.';
+      setErrorBanner(msg);
+    } finally {
+      setBusyMessage(null);
+    }
+  };
+
+  const handleLoadDemoPdf = async () => {
+    setErrorBanner(null);
+    setBusyMessage('Загрузка демонстрационного PDF-чертежа (2 страницы)...');
+    try {
+      const resp = await fetch('/demo/roomforge-demo-plan.pdf');
+      if (!resp.ok) {
+        throw new Error('Демонстрационный PDF-файл недоступен.');
+      }
+      const buf = await resp.arrayBuffer();
+      const session = await loadPdfFromBuffer(buf, 'roomforge-demo-plan.pdf');
+      setPdfSession(session);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Не удалось загрузить демо-PDF.';
+      setErrorBanner(msg);
+    } finally {
+      setBusyMessage(null);
+    }
+  };
+
+  const handleConfirmPdfPage = async (pageNumber: number) => {
+    if (!pdfSession) return;
+    const applyRasterized = async () => {
+      setIsRasterizingPdf(true);
+      try {
+        const background = await pdfSession.rasterizePage(pageNumber, 1800);
+        const baseName = pdfSession.fileName.replace(/\.pdf$/i, '') || 'План по PDF';
+        clearRecognitionState();
+        store.loadPdfAsNewProject(baseName, background);
+        setShowBackground(true);
+        setBackgroundOpacity(0.75);
+        setScreen('workspace');
+        setViewMode('2d');
+        await closePdfSession();
+        showNotice(
+          `Загружена страница ${pageNumber} PDF. Выполните калибровку по двум точкам или запустите распознавание стен.`,
+        );
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Ошибка растеризации страницы PDF.';
+        setErrorBanner(msg);
+      } finally {
+        setIsRasterizingPdf(false);
+      }
+    };
+
+    if (screen === 'workspace' && store.isDirty) {
+      setPendingConfirm({
+        kind: 'replace-project',
+        title: 'Заменить текущий проект подложкой PDF?',
+        message:
+          'В текущем проекте есть несохранённые изменения. Загрузка нового PDF создаст новый проект и заменит текущую сцену.',
+        onProceed: () => {
+          void applyRasterized();
+        },
+      });
+    } else {
+      await applyRasterized();
+    }
+  };
+
+  const handleTriggerOpenProject = useCallback(() => {
+    setErrorBanner(null);
+    if (jsonInputRef.current) {
+      jsonInputRef.current.value = '';
+      jsonInputRef.current.click();
+    }
+  }, []);
+
+  const handleProjectFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setErrorBanner(null);
+    setBusyMessage(`Проверка файла «${file.name}»...`);
+    try {
+      const text = await file.text();
+      const parsed = validateAndParseProject(text, file.size);
+      if (!parsed.ok) {
+        setErrorBanner(parsed.error);
+        return;
+      }
+      const openParsed = () => {
+        clearRecognitionState();
+        store.replaceProject(parsed.project, false);
+        setShowBackground(true);
+        setScreen('workspace');
+        setViewMode(parsed.project.floor.walls.length > 0 ? 'split' : '2d');
+        showNotice(`Проект «${parsed.project.name}» успешно открыт.`);
+      };
+      guardUnsavedChanges(
+        'Открыть выбранный проект?',
+        'В текущем проекте есть несохранённые изменения. Открытие другого файла заменит текущую работу.',
+        openParsed,
+      );
+    } catch {
+      setErrorBanner('Не удалось прочитать файл проекта. Проверьте права доступа и формат файла.');
+    } finally {
+      setBusyMessage(null);
+    }
+  };
+
+  const handleSaveProject = useCallback(() => {
+    try {
+      const json = serializeProject(store.project);
+      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+      const filename = sanitizeProjectFilename(store.project.name, '.roomforge.json');
+      triggerFileDownload(blob, filename);
+      store.markSaved();
+      showNotice(`Проект сохранён в файл ${filename}`);
+    } catch {
+      setErrorBanner('Не удалось сохранить файл проекта. Попробуйте ещё раз.');
+    }
+  }, [store, showNotice]);
+
+  // --- Экспорт PNG текущего 3D-вида ---
+  const executePngExport = useCallback(() => {
+    const handle = viewer3DRef.current;
+    if (!handle) {
+      setErrorBanner('3D-вид не готов для экспорта. Переключитесь на вкладку «3D Вид» и повторите.');
+      return;
+    }
+    try {
+      const dataUrl = handle.exportPngDataUrl();
+      if (!dataUrl || !dataUrl.startsWith('data:image/png')) {
+        setErrorBanner('Не удалось сформировать PNG-изображение 3D-сцены.');
+        return;
+      }
+      const byteString = atob(dataUrl.split(',')[1]);
+      const bytes = new Uint8Array(byteString.length);
+      for (let i = 0; i < byteString.length; i++) {
+        bytes[i] = byteString.charCodeAt(i);
+      }
+      const blob = new Blob([bytes], { type: 'image/png' });
+      const filename = sanitizeProjectFilename(store.project.name, '_3d.png');
+      triggerFileDownload(blob, filename);
+      showNotice(`3D-вид экспортирован в ${filename}`);
+    } catch {
+      setErrorBanner('Ошибка при экспорте PNG из WebGL-холста.');
+    }
+  }, [store.project.name, showNotice]);
+
+  const handleExportPng = useCallback(() => {
+    if (viewMode === '2d') {
+      // Переключаемся в раздельный режим, чтобы смонтировать 3D-вид, и экспортируем кадр
+      setViewMode('split');
+      setPendingPngExport(true);
+    } else {
+      executePngExport();
+    }
+  }, [viewMode, executePngExport]);
+
+  useEffect(() => {
+    if (!pendingPngExport || viewMode === '2d') return;
+    const timer = window.setTimeout(() => {
+      setPendingPngExport(false);
+      executePngExport();
+    }, 350);
+    return () => clearTimeout(timer);
+  }, [pendingPngExport, viewMode, executePngExport]);
+
+  // --- Распознавание стен ---
+  const handleRunRecognition = useCallback(
+    async (overrideMode?: RecognitionMode) => {
+      const bg = store.project.floor.background;
+      if (!bg) {
+        setErrorBanner('Для распознавания стен сначала загрузите PDF-подложку.');
+        return;
+      }
+      const activeMode = overrideMode ?? recognitionMode;
+      setErrorBanner(null);
+      clearRecognitionState();
+      setIsRecognizing(true);
+      const controller = new AbortController();
+      recognitionAbortRef.current = controller;
+
+      try {
+        const proposal = await runWallRecognition(bg, controller.signal, activeMode);
+        if (proposal.segments.length === 0) {
+          setErrorBanner(
+            proposal.message ??
+              'Подходящих прямолинейных стен не найдено. Попробуйте режим «Подробно» или обведите план вручную инструментом «Стена».',
+          );
+        } else {
+          setRecognitionProposal(proposal);
+          setErasedRecognitionIds([]);
+          setManualRecognitionSegments([]);
+          setProposalOverrides({});
+          setSelectedProposalId(null);
+          setRecognitionHistory([]);
+          // По умолчанию после распознавания включаем универсальный инструмент «Правка стен»
+          store.setTool('wall-edit');
+          setRightPinned(true);
+          if (viewMode === '3d') {
+            setViewMode('split');
+          }
+          const filteredNote =
+            proposal.filteredOutCount && proposal.filteredOutCount > 0
+              ? ` (отсечено ${proposal.filteredOutCount} лишних линий)`
+              : '';
+          showNotice(
+            `Найдено ${proposal.segments.length} стен${filteredNote}. Включена «Правка стен» — нажмите на стену, чтобы увидеть свойства или удалить её, двигайте концы и подтвердите справа.`,
+          );
+        }
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : 'Ошибка при распознавании стен.';
+        setErrorBanner(msg);
+      } finally {
+        setIsRecognizing(false);
+        recognitionAbortRef.current = null;
+      }
+    },
+    [store, recognitionMode, viewMode, clearRecognitionState, showNotice],
+  );
+
+  const handleCancelRecognitionJob = () => {
+    recognitionAbortRef.current?.abort();
+  };
+
+  const handleRemoveRecognitionSegment = useCallback(
+    (segmentId: string) => {
+      if (selectedProposalId === segmentId) {
+        setSelectedProposalId(null);
+      }
+      const manualSeg = manualRecognitionSegments.find((s) => s.id === segmentId);
+      if (manualSeg) {
+        setManualRecognitionSegments((prev) => prev.filter((s) => s.id !== segmentId));
+        setRecognitionHistory((prev) => [...prev, { kind: 'remove-manual', segment: manualSeg }]);
+        return;
+      }
+      if (!erasedRecognitionIds.includes(segmentId)) {
+        setErasedRecognitionIds((prev) => [...prev, segmentId]);
+        setRecognitionHistory((prev) => [...prev, { kind: 'erase-auto', segmentId }]);
+      }
+    },
+    [selectedProposalId, manualRecognitionSegments, erasedRecognitionIds],
+  );
+
+  const handleAddManualRecognitionSegment = useCallback((start: Point2D, end: Point2D) => {
+    const newSeg: DetectedWallSegment = {
+      id: `manual-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      start,
+      end,
+      estimatedThicknessPx: 6,
+    };
+    setManualRecognitionSegments((prev) => [...prev, newSeg]);
+    setRecognitionHistory((prev) => [...prev, { kind: 'add-manual', segment: newSeg }]);
+  }, []);
+
+  const handleUpdateRecognitionSegment = useCallback(
+    (segmentId: string, start: Point2D, end: Point2D) => {
+      const manualSeg = manualRecognitionSegments.find((s) => s.id === segmentId);
+      if (manualSeg) {
+        setManualRecognitionSegments((prev) =>
+          prev.map((s) => (s.id === segmentId ? { ...s, start, end } : s)),
+        );
+        setRecognitionHistory((prev) => [
+          ...prev,
+          { kind: 'move-manual', segmentId, prevStart: manualSeg.start, prevEnd: manualSeg.end },
+        ]);
+        return;
+      }
+      const prevOverride = proposalOverrides[segmentId];
+      setProposalOverrides((prev) => ({ ...prev, [segmentId]: { start, end } }));
+      setRecognitionHistory((prev) => [
+        ...prev,
+        { kind: 'move-auto', segmentId, prevOverride },
+      ]);
+    },
+    [manualRecognitionSegments, proposalOverrides],
+  );
+
+  const handleUndoRecognitionEdit = useCallback(() => {
+    setRecognitionHistory((prev) => {
+      if (prev.length === 0) return prev;
+      const last = prev[prev.length - 1];
+      if (last.kind === 'erase-auto') {
+        setErasedRecognitionIds((ids) => ids.filter((id) => id !== last.segmentId));
+      } else if (last.kind === 'add-manual') {
+        setManualRecognitionSegments((segs) => segs.filter((s) => s.id !== last.segment.id));
+      } else if (last.kind === 'remove-manual') {
+        setManualRecognitionSegments((segs) => [...segs, last.segment]);
+      } else if (last.kind === 'move-manual') {
+        setManualRecognitionSegments((segs) =>
+          segs.map((s) =>
+            s.id === last.segmentId ? { ...s, start: last.prevStart, end: last.prevEnd } : s,
+          ),
+        );
+      } else if (last.kind === 'move-auto') {
+        setProposalOverrides((ov) => {
+          const next = { ...ov };
+          if (last.prevOverride) next[last.segmentId] = last.prevOverride;
+          else delete next[last.segmentId];
+          return next;
+        });
+      }
+      return prev.slice(0, -1);
+    });
+  }, []);
+
+  const handleResetRecognitionEdits = useCallback(() => {
+    setErasedRecognitionIds([]);
+    setManualRecognitionSegments([]);
+    setProposalOverrides({});
+    setSelectedProposalId(null);
+    setRecognitionHistory([]);
+  }, []);
+
+  const handleChangeRecognitionModeAndRerun = useCallback(
+    (nextMode: RecognitionMode) => {
+      setRecognitionMode(nextMode);
+      void handleRunRecognition(nextMode);
+    },
+    [handleRunRecognition],
+  );
+
+  const handleApplyRecognition = useCallback(() => {
+    if (!recognitionProposal) return;
+    const finalSegments: DetectedWallSegment[] = activeProposalSegments.map(
+      ({ id, start, end, estimatedThicknessPx }) => ({ id, start, end, estimatedThicknessPx }),
+    );
+    if (finalSegments.length > 0) {
+      store.applyRecognizedWalls(finalSegments);
+    }
+    clearRecognitionState();
+    store.setTool('select');
+    setViewMode('split');
+    showNotice(
+      finalSegments.length > 0
+        ? `Подтверждено и добавлено стен: ${finalSegments.length}. Включён режим 2D + 3D, все инструменты разблокированы.`
+        : 'Стены не добавлены. Включён режим 2D + 3D, все инструменты разблокированы.',
+    );
+  }, [recognitionProposal, activeProposalSegments, clearRecognitionState, store, showNotice]);
+
+  const handleCancelRecognition = useCallback(() => {
+    clearRecognitionState();
+    store.setTool('select');
+    showNotice('Предварительное распознавание отменено. Все инструменты разблокированы.');
+  }, [clearRecognitionState, store, showNotice]);
+
+  // --- Удаление стены (с предупреждением при наличии проёмов) ---
+  const handleRequestDeleteWall = useCallback(
+    (wallId: string) => {
+      const openingCount = store.project.floor.openings.filter((o) => o.wallId === wallId).length;
+      if (openingCount > 0) {
+        setPendingConfirm({ kind: 'delete-wall', wallId, openingCount });
+      } else {
+        store.deleteWall(wallId);
+      }
+    },
+    [store],
+  );
+
+  // --- Калибровка и повторная калибровка ---
+  const handleRequestCalibration = useCallback(
+    (
+      pointA: Point2D,
+      pointB: Point2D,
+      distanceMeters: number,
+    ): ValidationResult | 'confirm_needed' => {
+      const alreadyCalibrated = store.project.floor.calibration !== null;
+      const hasExistingGeometry =
+        store.project.floor.walls.length > 0 || store.project.floor.objects.length > 0;
+
+      if (alreadyCalibrated && hasExistingGeometry) {
+        setPendingConfirm({ kind: 'recalibrate', pointA, pointB, distanceMeters });
+        return 'confirm_needed';
+      }
+      const res = store.applyCalibration(pointA, pointB, distanceMeters);
+      if (res.valid) {
+        store.setTool('select');
+        showNotice(`Масштаб откалиброван: опорный отрезок ${distanceMeters.toFixed(2)} м.`);
+      }
+      return res;
+    },
+    [store, showNotice],
+  );
+
+  // --- Горячие клавиши рабочей области ---
+  useEffect(() => {
+    if (screen !== 'workspace') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleSaveProject();
+        return;
+      }
+
+      if (isEditable) return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (recognitionProposal) {
+          if (!e.shiftKey) handleUndoRecognitionEdit();
+          return;
+        }
+        if (e.shiftKey) store.redo();
+        else store.undo();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        if (recognitionProposal) return;
+        store.redo();
+        return;
+      }
+
+      const key = e.key.toLowerCase();
+      if (recognitionProposal) {
+        if (key === 'e') {
+          store.setTool('wall-edit');
+        } else if (key === 'h') {
+          store.setTool('pan');
+        } else if (['v', 'w', 'd', 'n', 'm', 'c'].includes(key)) {
+          setErrorBanner(
+            'Пока активно предварительное распознавание, доступны «Правка стен» (E) и «Перемещение» (H). Подтвердите или отмените распознавание в правой панели.',
+          );
+        }
+        return;
+      }
+
+      if (key === 'v') store.setTool('select');
+      else if (key === 'w') store.setTool('wall');
+      else if (key === 'd') store.setTool('door');
+      else if (key === 'n') store.setTool('window');
+      else if (key === 'e') store.setTool('wall-edit');
+      else if (key === 'm') store.setTool('measure');
+      else if (key === 'c') store.setTool('calibrate');
+      else if (key === 'h') store.setTool('pan');
+      else if (e.key === 'Delete' || e.key === 'Backspace') {
+        if (!store.selection) return;
+        // Стены удаляются только по нажатию красной кнопки «Удалить» в панели свойств
+        if (store.selection.type === 'opening') {
+          e.preventDefault();
+          store.deleteOpening(store.selection.id);
+        } else if (store.selection.type === 'object') {
+          e.preventDefault();
+          store.deleteObject(store.selection.id);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    screen,
+    store,
+    recognitionProposal,
+    handleSaveProject,
+    handleUndoRecognitionEdit,
+  ]);
+
+  // Скрытые файловые инпуты, общие для обоих экранов
+  const hiddenInputs = (
+    <>
+      <input
+        ref={pdfInputRef}
+        type="file"
+        accept=".pdf,application/pdf"
+        onChange={handlePdfFileSelected}
+        className="hidden"
+        aria-hidden="true"
+        tabIndex={-1}
+      />
+      <input
+        ref={jsonInputRef}
+        type="file"
+        accept=".json,.roomforge.json,application/json"
+        onChange={handleProjectFileSelected}
+        className="hidden"
+        aria-hidden="true"
+        tabIndex={-1}
+      />
+    </>
+  );
+
+  return (
+    <div
+      className="h-screen w-screen overflow-hidden flex flex-col bg-[#F8F9FA] text-[#0F172A]"
+      data-screen={screen}
+      data-view={viewMode}
+      data-calibrated={store.project.floor.calibration ? 'true' : 'false'}
+      data-left-pinned={leftPinned ? 'true' : 'false'}
+      data-right-pinned={rightPinned ? 'true' : 'false'}
+      data-left-hovered={leftHovered ? 'true' : 'false'}
+      data-right-hovered={rightHovered ? 'true' : 'false'}
+      data-split-ratio={splitRatio.toFixed(3)}
+    >
+      {hiddenInputs}
+
+      {screen === 'start' ? (
+        <div className="flex-1 overflow-y-auto">
+          <StartScreen
+            onNewProject={handleNewProject}
+            onUploadPdfClick={handleTriggerPdfUpload}
+            onOpenProjectClick={handleTriggerOpenProject}
+            onLoadDemoProject={handleLoadDemoProject}
+            onLoadDemoPdf={handleLoadDemoPdf}
+            busyMessage={busyMessage}
+            errorMessage={errorBanner}
+            onDismissError={() => setErrorBanner(null)}
+          />
+        </div>
+      ) : (
+        <>
+          {/* Верхняя панель рабочего пространства */}
+          <header className="h-14 shrink-0 bg-white border-b border-[#E2E8F0] px-4 flex items-center justify-between gap-4">
+            {/* Левая группа: бренд + название проекта + статус сохранения */}
+            <div className="flex items-center gap-3 min-w-0">
+              <button
+                type="button"
+                onClick={() =>
+                  guardUnsavedChanges(
+                    'Вернуться на стартовый экран?',
+                    'В текущем проекте есть несохранённые изменения. Сохраните проект перед выходом, чтобы не потерять работу.',
+                    () => setScreen('start'),
+                  )
+                }
+                title="На стартовый экран RoomForge"
+                className="flex items-center gap-2 text-[#0F172A] hover:text-[#2563EB] transition-colors shrink-0 whitespace-nowrap"
+              >
+                <span className="w-7 h-7 rounded bg-[#0F172A] text-white flex items-center justify-center">
+                  <Layers className="w-3.5 h-3.5" />
+                </span>
+                <span className="font-bold text-sm tracking-tight">RoomForge</span>
+              </button>
+
+              <span className="text-[#CBD5E1]" aria-hidden="true">
+                /
+              </span>
+
+              {editingTitle ? (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    store.renameProject(titleDraft);
+                    setEditingTitle(false);
+                  }}
+                  className="flex items-center gap-1"
+                >
+                  <input
+                    aria-label="Название проекта"
+                    type="text"
+                    value={titleDraft}
+                    onChange={(e) => setTitleDraft(e.target.value)}
+                    onBlur={() => {
+                      store.renameProject(titleDraft);
+                      setEditingTitle(false);
+                    }}
+                    autoFocus
+                    className="px-2 py-1 text-sm font-medium border border-[#2563EB] rounded bg-white text-[#0F172A] focus:outline-none w-52"
+                  />
+                </form>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTitleDraft(store.project.name);
+                    setEditingTitle(true);
+                  }}
+                  title="Нажмите, чтобы переименовать проект"
+                  className="text-sm font-semibold text-[#0F172A] hover:text-[#2563EB] truncate max-w-[220px]"
+                >
+                  {store.project.name}
+                </button>
+              )}
+
+              <span
+                data-testid="unsaved-status"
+                className={`text-xs whitespace-nowrap shrink-0 ${
+                  store.isDirty ? 'text-[#B45309] font-medium' : 'text-[#64748B]'
+                }`}
+              >
+                · {store.isDirty ? 'Не сохранено' : 'Сохранено'}
+              </span>
+            </div>
+
+            {/* Центральная группа: переключатель видов 2D / Раздельный / 3D */}
+            <div
+              role="tablist"
+              aria-label="Режим отображения"
+              className="flex items-center p-0.5 bg-[#F1F5F9] border border-[#E2E8F0] rounded-md shrink-0"
+            >
+              {(
+                [
+                  ['2d', '2D План'],
+                  ['split', '2D + 3D'],
+                  ['3d', '3D Вид'],
+                ] as const
+              ).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  role="tab"
+                  aria-selected={viewMode === mode}
+                  onClick={() => setViewMode(mode)}
+                  className={`px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                    viewMode === mode
+                      ? 'bg-white text-[#0F172A] shadow-xs'
+                      : 'text-[#475569] hover:text-[#0F172A]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+
+            {/* Правая группа: история и файловые операции */}
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={store.undo}
+                disabled={!store.canUndo || Boolean(recognitionProposal)}
+                aria-label="Отменить действие"
+                title="Отменить (Ctrl+Z)"
+                className="p-2 rounded-md text-[#475569] hover:bg-[#F1F5F9] disabled:opacity-35"
+              >
+                <Undo2 className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={store.redo}
+                disabled={!store.canRedo || Boolean(recognitionProposal)}
+                aria-label="Повторить действие"
+                title="Повторить (Ctrl+Y)"
+                className="p-2 rounded-md text-[#475569] hover:bg-[#F1F5F9] disabled:opacity-35"
+              >
+                <Redo2 className="w-4 h-4" />
+              </button>
+
+              <div className="w-px h-5 bg-[#E2E8F0] mx-1" aria-hidden="true" />
+
+              <button
+                type="button"
+                onClick={handleNewProject}
+                className="px-2.5 py-1.5 text-xs font-medium rounded-md text-[#334155] hover:bg-[#F1F5F9] inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <FilePlus2 className="w-3.5 h-3.5" />
+                Новый
+              </button>
+              <button
+                type="button"
+                onClick={handleTriggerPdfUpload}
+                className="px-2.5 py-1.5 text-xs font-medium rounded-md text-[#334155] hover:bg-[#F1F5F9] inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <FileUp className="w-3.5 h-3.5" />
+                PDF
+              </button>
+              <button
+                type="button"
+                onClick={handleTriggerOpenProject}
+                className="px-2.5 py-1.5 text-xs font-medium rounded-md text-[#334155] hover:bg-[#F1F5F9] inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <FolderOpen className="w-3.5 h-3.5" />
+                Открыть
+              </button>
+              <button
+                type="button"
+                onClick={handleExportPng}
+                className="px-2.5 py-1.5 text-xs font-medium rounded-md border border-[#CBD5E1] bg-white text-[#0F172A] hover:bg-[#F8FAFC] inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Camera className="w-3.5 h-3.5" />
+                PNG 3D
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveProject}
+                className="px-3 py-1.5 text-xs font-medium rounded-md bg-[#2563EB] text-white hover:bg-[#1D4ED8] inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Save className="w-3.5 h-3.5" />
+                Сохранить
+              </button>
+            </div>
+          </header>
+
+          {/* Баннер ошибок или уведомлений */}
+          {(errorBanner || statusNotice || busyMessage) && (
+            <div
+              role={errorBanner ? 'alert' : 'status'}
+              className={`px-4 py-2 text-xs flex items-center justify-between gap-4 border-b shrink-0 ${
+                errorBanner
+                  ? 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+                  : busyMessage
+                    ? 'bg-[#EFF6FF] border-[#BFDBFE] text-[#1E40AF]'
+                    : 'bg-[#F0FDF4] border-[#BBF7D0] text-[#166534]'
+              }`}
+            >
+              <span>{errorBanner ?? busyMessage ?? statusNotice}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setErrorBanner(null);
+                  setStatusNotice(null);
+                }}
+                className="font-medium underline whitespace-nowrap shrink-0"
+              >
+                Закрыть
+              </button>
+            </div>
+          )}
+
+          {/* Основная рабочая область: сворачиваемые/изменяемые боковые сайдбары + изменяемый 2D/3D центр */}
+          <div
+            ref={workspaceAreaRef}
+            className="relative flex-1 min-h-0 flex overflow-hidden"
+          >
+            {/* Краевой триггер скрытого левого сайдбара (наведение — показать, протяжка вправо — закрепить) */}
+            {!leftPinned && !leftHovered && sidebarDrag?.side !== 'left' && (
+              <div
+                data-testid="left-sidebar-edge-trigger"
+                onMouseEnter={() => openHoverSidebar('left')}
+                onPointerDown={(e) => startSidebarDrag('left', e, true)}
+                title="Наведите, чтобы открыть левую панель, или потяните вправо для закрепления"
+                className="absolute left-0 top-0 bottom-0 w-3.5 z-30 cursor-col-resize group flex items-center justify-start"
+              >
+                <span className="w-1 h-14 rounded-r bg-[#CBD5E1] group-hover:bg-[#2563EB] transition-colors" />
+              </div>
+            )}
+
+            {/* Левый сайдбар (закреплённый или всплывающий по наведению на край) */}
+            {(leftPinned || leftHovered || sidebarDrag?.side === 'left') && (() => {
+              const isDraggingLeft = sidebarDrag?.side === 'left';
+              const renderAsFloating = !leftPinned;
+              const widthPx = isDraggingLeft
+                ? Math.max(120, Math.min(380, sidebarDrag.previewWidth))
+                : leftSidebarWidth;
+              const willCollapse = isDraggingLeft && sidebarDrag.willCollapse;
+              return (
+                <div
+                  data-testid="left-sidebar-wrapper"
+                  style={{ width: widthPx }}
+                  onMouseEnter={() => {
+                    if (renderAsFloating) openHoverSidebar('left');
+                  }}
+                  onMouseLeave={() => {
+                    if (renderAsFloating && !isDraggingLeft) scheduleCloseHoverSidebar('left');
+                  }}
+                  className={
+                    renderAsFloating
+                      ? `absolute left-0 top-0 bottom-0 z-40 h-full bg-white shadow-xl transition-opacity ${
+                          willCollapse ? 'opacity-65' : 'opacity-100'
+                        }`
+                      : `relative shrink-0 h-full ${willCollapse ? 'opacity-65' : 'opacity-100'}`
+                  }
+                >
+                  <ToolbarSidebar
+                    tool={store.tool}
+                    activeCatalogKind={store.activeCatalogKind}
+                    snapEnabled={snapEnabled}
+                    background={store.project.floor.background}
+                    showBackground={showBackground}
+                    backgroundOpacity={backgroundOpacity}
+                    isRecognizing={isRecognizing}
+                    recognitionMode={recognitionMode}
+                    recognitionLocked={Boolean(recognitionProposal)}
+                    onSelectTool={(t) => {
+                      if (recognitionProposal && t !== 'wall-edit' && t !== 'pan') {
+                        setErrorBanner(
+                          'Сначала подтвердите или отмените предварительное распознавание в правой панели.',
+                        );
+                        return;
+                      }
+                      store.setTool(t);
+                      // Инструменты «Выбор», «Перемещение» и размещение объектов работают прямо в 3D-виде
+                      if (viewMode === '3d' && t !== 'select' && t !== 'pan' && t !== 'object') {
+                        setViewMode('split');
+                      }
+                    }}
+                    onSelectCatalogKind={(kind) => {
+                      if (recognitionProposal) {
+                        setErrorBanner(
+                          'Сначала подтвердите или отмените предварительное распознавание в правой панели.',
+                        );
+                        return;
+                      }
+                      store.setActiveCatalogKind(kind);
+                      store.setTool('object');
+                    }}
+                    onToggleSnap={() => setSnapEnabled((v) => !v)}
+                    onToggleBackground={() => setShowBackground((v) => !v)}
+                    onChangeBackgroundOpacity={setBackgroundOpacity}
+                    onChangeRecognitionMode={(mode) => {
+                      setRecognitionMode(mode);
+                      if (recognitionProposal) {
+                        void handleRunRecognition(mode);
+                      }
+                    }}
+                    onRunRecognition={() => void handleRunRecognition()}
+                    onCancelRecognitionJob={handleCancelRecognitionJob}
+                  />
+
+                  {/* Ручка края левого сайдбара: потяните влево, чтобы скрыть; вправо — чтобы закрепить/расширить */}
+                  <div
+                    data-testid="left-sidebar-resize-handle"
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label="Изменить ширину или скрыть левую панель"
+                    title={
+                      leftPinned
+                        ? 'Потяните влево до края, чтобы скрыть панель, или измените ширину'
+                        : 'Потяните вправо, чтобы вернуть панель в фиксированное состояние'
+                    }
+                    onPointerDown={(e) => startSidebarDrag('left', e, false)}
+                    className="absolute top-0 right-0 bottom-0 w-2.5 translate-x-1/2 z-50 cursor-col-resize group flex items-center justify-center"
+                  >
+                    <span
+                      className={`w-[3px] h-12 rounded-full transition-colors ${
+                        willCollapse
+                          ? 'bg-[#EA580C]'
+                          : isDraggingLeft
+                            ? 'bg-[#2563EB]'
+                            : 'bg-transparent group-hover:bg-[#2563EB]'
+                      }`}
+                    />
+                  </div>
+                </div>
+              );
+            })()}
+
+            <main ref={mainViewportRef} className="relative flex-1 min-w-0 flex overflow-hidden">
+              {(viewMode === '2d' || viewMode === 'split') && (
+                <div
+                  data-testid="pane-2d"
+                  style={viewMode === 'split' ? { width: `${splitRatio * 100}%` } : undefined}
+                  className={
+                    viewMode === 'split'
+                      ? 'shrink-0 min-w-0 h-full overflow-hidden'
+                      : 'flex-1 min-w-0 h-full overflow-hidden'
+                  }
+                >
+                  <Editor2D
+                    floor={store.project.floor}
+                    rooms={store.rooms}
+                    selection={store.selection}
+                    tool={store.tool}
+                    activeCatalogKind={store.activeCatalogKind}
+                    snapEnabled={snapEnabled}
+                    showBackground={showBackground}
+                    backgroundOpacity={backgroundOpacity}
+                    recognitionProposal={recognitionProposal}
+                    activeProposalSegments={activeProposalSegments}
+                    selectedProposalId={selectedProposalId}
+                    onSelect={store.setSelection}
+                    onSelectProposalSegment={setSelectedProposalId}
+                    onAddWall={store.addWall}
+                    onUpdateWall={store.updateWall}
+                    onAddOpening={store.addOpening}
+                    onAddObject={store.addObject}
+                    onUpdateObjectPosition={(id, pos) =>
+                      store.updateObject(id, { position: pos })
+                    }
+                    onRequestCalibration={handleRequestCalibration}
+                    onAddManualRecognitionSegment={handleAddManualRecognitionSegment}
+                    onUpdateRecognitionSegment={handleUpdateRecognitionSegment}
+                    onNotifyError={setErrorBanner}
+                    onClearError={() => setErrorBanner(null)}
+                  />
+                </div>
+              )}
+
+              {/* Перетаскиваемый разделитель ширины 2D и 3D видов */}
+              {viewMode === 'split' && (
+                <div
+                  data-testid="split-view-resizer"
+                  role="separator"
+                  aria-orientation="vertical"
+                  aria-label="Изменить ширину 2D и 3D видов"
+                  title="Потяните, чтобы изменить ширину 2D и 3D видов · двойной клик — 50 / 50"
+                  onPointerDown={startSplitDrag}
+                  onDoubleClick={() => setSplitRatio(0.5)}
+                  className={`relative w-1.5 shrink-0 z-20 cursor-col-resize flex items-center justify-center transition-colors group ${
+                    isDraggingSplit ? 'bg-[#BFDBFE]' : 'bg-[#E2E8F0] hover:bg-[#BFDBFE]'
+                  }`}
+                >
+                  <span
+                    className={`w-[3px] h-12 rounded-full transition-colors ${
+                      isDraggingSplit
+                        ? 'bg-[#1D4ED8]'
+                        : 'bg-[#94A3B8] group-hover:bg-[#1D4ED8]'
+                    }`}
+                  />
+                </div>
+              )}
+
+              {(viewMode === '3d' || viewMode === 'split') && (
+                <div data-testid="pane-3d" className="flex-1 min-w-0 h-full overflow-hidden">
+                  <Viewer3D
+                    ref={viewer3DRef}
+                    floor={store.project.floor}
+                    rooms={store.rooms}
+                    selection={store.selection}
+                    tool={store.tool}
+                    activeCatalogKind={store.activeCatalogKind}
+                    snapEnabled={snapEnabled}
+                    recognitionLocked={Boolean(recognitionProposal)}
+                    onSelect={store.setSelection}
+                    onAddObject={store.addObject}
+                    onUpdateObjectPosition={(id, pos) =>
+                      store.updateObject(id, { position: pos })
+                    }
+                    onExitPlacement={() => store.setTool('select')}
+                    onStartCalibrate={() => {
+                      if (recognitionProposal) {
+                        setErrorBanner(
+                          'Сначала подтвердите или отмените предварительное распознавание в правой панели.',
+                        );
+                        return;
+                      }
+                      store.setTool('calibrate');
+                      if (viewMode === '3d') setViewMode('2d');
+                    }}
+                    onRequestExportPng={handleExportPng}
+                    onNotifyError={setErrorBanner}
+                  />
+                </div>
+              )}
+            </main>
+
+            {/* Краевой триггер скрытого правого сайдбара (наведение — показать, протяжка влево — закрепить) */}
+            {!rightPinned && !rightHovered && sidebarDrag?.side !== 'right' && (
+              <div
+                data-testid="right-sidebar-edge-trigger"
+                onMouseEnter={() => openHoverSidebar('right')}
+                onPointerDown={(e) => startSidebarDrag('right', e, true)}
+                title="Наведите, чтобы открыть правую панель, или потяните влево для закрепления"
+                className="absolute right-0 top-0 bottom-0 w-3.5 z-30 cursor-col-resize group flex items-center justify-end"
+              >
+                <span className="w-1 h-14 rounded-l bg-[#CBD5E1] group-hover:bg-[#2563EB] transition-colors" />
+              </div>
+            )}
+
+            {/* Правый сайдбар (закреплённый или всплывающий по наведению на край) */}
+            {(rightPinned || rightHovered || sidebarDrag?.side === 'right') && (() => {
+              const isDraggingRight = sidebarDrag?.side === 'right';
+              const renderAsFloating = !rightPinned;
+              const widthPx = isDraggingRight
+                ? Math.max(120, Math.min(380, sidebarDrag.previewWidth))
+                : rightSidebarWidth;
+              const willCollapse = isDraggingRight && sidebarDrag.willCollapse;
+              return (
+                <div
+                  data-testid="right-sidebar-wrapper"
+                  style={{ width: widthPx }}
+                  onMouseEnter={() => {
+                    if (renderAsFloating) openHoverSidebar('right');
+                  }}
+                  onMouseLeave={() => {
+                    if (renderAsFloating && !isDraggingRight) scheduleCloseHoverSidebar('right');
+                  }}
+                  className={
+                    renderAsFloating
+                      ? `absolute right-0 top-0 bottom-0 z-40 h-full bg-white shadow-xl transition-opacity ${
+                          willCollapse ? 'opacity-65' : 'opacity-100'
+                        }`
+                      : `relative shrink-0 h-full ${willCollapse ? 'opacity-65' : 'opacity-100'}`
+                  }
+                >
+                  {/* Ручка края правого сайдбара: потяните вправо, чтобы скрыть; влево — чтобы закрепить/расширить */}
+                  <div
+                    data-testid="right-sidebar-resize-handle"
+                    role="separator"
+                    aria-orientation="vertical"
+                    aria-label="Изменить ширину или скрыть правую панель"
+                    title={
+                      rightPinned
+                        ? 'Потяните вправо до края, чтобы скрыть панель, или измените ширину'
+                        : 'Потяните влево, чтобы вернуть панель в фиксированное состояние'
+                    }
+                    onPointerDown={(e) => startSidebarDrag('right', e, false)}
+                    className="absolute top-0 left-0 bottom-0 w-2.5 -translate-x-1/2 z-50 cursor-col-resize group flex items-center justify-center"
+                  >
+                    <span
+                      className={`w-[3px] h-12 rounded-full transition-colors ${
+                        willCollapse
+                          ? 'bg-[#EA580C]'
+                          : isDraggingRight
+                            ? 'bg-[#2563EB]'
+                            : 'bg-transparent group-hover:bg-[#2563EB]'
+                      }`}
+                    />
+                  </div>
+
+                  <PropertiesPanel
+                    floor={store.project.floor}
+                    rooms={store.rooms}
+                    roomWarnings={store.roomWarnings}
+                    selection={store.selection}
+                    onUpdateWall={store.updateWall}
+                    onSetWallLength={store.setWallLengthMeters}
+                    onRequestDeleteWall={handleRequestDeleteWall}
+                    onUpdateOpening={store.updateOpening}
+                    onDeleteOpening={store.deleteOpening}
+                    onUpdateObject={store.updateObject}
+                    onDeleteObject={store.deleteObject}
+                    onSelectEntity={store.setSelection}
+                    onStartCalibrate={() => {
+                      if (recognitionProposal) {
+                        setErrorBanner(
+                          'Сначала подтвердите или отмените предварительное распознавание в правой панели.',
+                        );
+                        return;
+                      }
+                      store.setTool('calibrate');
+                      if (viewMode === '3d') setViewMode('2d');
+                    }}
+                    tool={store.tool}
+                    onSelectTool={(t) => {
+                      store.setTool(t);
+                      if (viewMode === '3d') setViewMode('split');
+                    }}
+                    recognitionProposal={recognitionProposal}
+                    erasedRecognitionIds={erasedRecognitionIds}
+                    manualRecognitionSegments={manualRecognitionSegments}
+                    selectedProposalSegment={selectedProposalSegment}
+                    canUndoRecognitionEdit={recognitionHistory.length > 0}
+                    hasRecognitionEdits={
+                      erasedRecognitionIds.length > 0 ||
+                      manualRecognitionSegments.length > 0 ||
+                      Object.keys(proposalOverrides).length > 0
+                    }
+                    recognitionMode={recognitionMode}
+                    isRecognizing={isRecognizing}
+                    onChangeRecognitionModeAndRerun={handleChangeRecognitionModeAndRerun}
+                    onUndoRecognitionEdit={handleUndoRecognitionEdit}
+                    onResetRecognitionEdits={handleResetRecognitionEdits}
+                    onDeleteSelectedProposal={() => {
+                      if (selectedProposalId) handleRemoveRecognitionSegment(selectedProposalId);
+                    }}
+                    onApplyRecognition={handleApplyRecognition}
+                    onCancelRecognition={handleCancelRecognition}
+                  />
+                </div>
+              );
+            })()}
+          </div>
+
+          {/* Нижняя информационная строка (только реальное состояние инструмента и калибровки) */}
+          <footer className="h-7 shrink-0 bg-white border-t border-[#E2E8F0] px-4 text-[11px] text-[#475569] flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3 min-w-0">
+              <span className="font-medium text-[#0F172A] whitespace-nowrap">
+                Инструмент: {TOOL_LABELS_RU[store.tool]}
+              </span>
+              <span className="text-[#CBD5E1]" aria-hidden="true">
+                ·
+              </span>
+              <span className="whitespace-nowrap">
+                Калибровка:{' '}
+                {store.project.floor.calibration ? (
+                  <strong className="text-[#15803D] font-medium">
+                    задана (метрические размеры)
+                  </strong>
+                ) : (
+                  <strong className="text-[#B45309] font-medium">
+                    требуется калибровка масштаба
+                  </strong>
+                )}
+              </span>
+            </div>
+            <span className="text-[#64748B] truncate">
+              Инструмент предварительного планирования · Площади рассчитываются по осевым линиям стен
+            </span>
+          </footer>
+        </>
+      )}
+
+      {/* Модальное окно выбора страницы PDF */}
+      {pdfSession && (
+        <PdfImportModal
+          session={pdfSession}
+          onConfirmPage={(pageNum) => void handleConfirmPdfPage(pageNum)}
+          onCancel={() => void closePdfSession()}
+          isRasterizing={isRasterizingPdf}
+        />
+      )}
+
+      {/* Диалоги подтверждения опасных действий */}
+      {pendingConfirm?.kind === 'replace-project' && (
+        <ConfirmDialog
+          title={pendingConfirm.title}
+          message={pendingConfirm.message}
+          confirmLabel="Продолжить без сохранения"
+          destructive
+          onCancel={() => setPendingConfirm(null)}
+          onConfirm={() => {
+            const fn = pendingConfirm.onProceed;
+            setPendingConfirm(null);
+            fn();
+          }}
+        />
+      )}
+
+      {pendingConfirm?.kind === 'delete-wall' && (
+        <ConfirmDialog
+          title="Удалить стену вместе с проёмами?"
+          message={`На выбранной стене размещено проёмов: ${pendingConfirm.openingCount}. При удалении стены все привязанные двери и окна также будут удалены.`}
+          confirmLabel="Удалить стену"
+          destructive
+          onCancel={() => setPendingConfirm(null)}
+          onConfirm={() => {
+            const id = pendingConfirm.wallId;
+            setPendingConfirm(null);
+            store.deleteWall(id);
+          }}
+        />
+      )}
+
+      {pendingConfirm?.kind === 'recalibrate' && (
+        <ConfirmDialog
+          title="Повторная калибровка масштаба"
+          message="Повторная калибровка изменит реальные размеры стен, помещений и 3D-модели. Координаты существующей мебели останутся привязаны к геометрии плана, а её физические габариты (ширина, глубина, высота) сохранятся в метрах."
+          confirmLabel="Применить новый масштаб"
+          onCancel={() => setPendingConfirm(null)}
+          onConfirm={() => {
+            const { pointA, pointB, distanceMeters } = pendingConfirm;
+            setPendingConfirm(null);
+            const res = store.applyCalibration(pointA, pointB, distanceMeters);
+            if (!res.valid) {
+              setErrorBanner(res.error ?? 'Не удалось выполнить повторную калибровку.');
+            } else {
+              store.setTool('select');
+              showNotice(
+                `Масштаб обновлён (${distanceMeters.toFixed(2)} м). Размеры стен и площадей пересчитаны, габариты мебели сохранены в метрах.`,
+              );
+            }
+          }}
+        />
+      )}
+    </div>
+  );
+}
