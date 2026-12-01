@@ -1,0 +1,137 @@
+{
+  "base": "bc4a85c368a23f13d309497a3596aac5850f63d0",
+  "paths": [
+    ".agents/skills/roomforge-architecture-review/SKILL.md",
+    ".agents/skills/roomforge-format-integrity/SKILL.md",
+    ".agents/skills/roomforge-geometry/SKILL.md",
+    ".agents/skills/roomforge-quality-engineering/SKILL.md",
+    ".agents/skills/roomforge-recognition/SKILL.md",
+    ".agents/skills/roomforge-scene-integrity/SKILL.md",
+    "README.md",
+    "docs/agent-skills.md",
+    "docs/agent-skills/benchmark.json",
+    "docs/agent-skills/benchmark.md",
+    "docs/agent-skills/demo.md",
+    "docs/agent-skills/evaluation.md",
+    "docs/agent-skills/quality-report.json",
+    "docs/agent-skills/results.md",
+    "package-lock.json",
+    "package.json",
+    "scripts/agent-skills/browser.mjs",
+    "scripts/agent-skills/diagnose.mjs",
+    "scripts/agent-skills/fixtures/orphan.roomforge.json",
+    "scripts/agent-skills/format.mjs",
+    "scripts/agent-skills/gate.mjs",
+    "scripts/agent-skills/geometry.mjs",
+    "scripts/agent-skills/recognition.mjs",
+    "scripts/agent-skills/scene.mjs",
+    "scripts/agent-skills/worker.mjs"
+  ],
+  "status": "FAIL",
+  "results": [
+    {
+      "name": "test",
+      "status": "PASS",
+      "command": [
+        "npm",
+        "test"
+      ],
+      "exit": 0,
+      "evidence": "> react-example@0.0.0 test\n> tsx --test src/geometry/geometry.test.ts src/storage/serializer.test.ts src/recognition/wallDetector.test.ts src/three/sceneCoords.test.ts src/utils/workspaceLayout.test.ts\n\n✔ computeCalibration вычисляет метры на единицу и отклоняет некорректные входные данные (2.736708ms)\n✔ detectRooms вычисляет площадь замкнутой комнаты 4 x 3 м = 12 м² и игнорирует незамкнутые стены (2.231833ms)\n✔ resizeWallFromStart фиксирует начальную точку и направление стены (0.280167ms)\n✔ validateOpening отклоняет выходящие за стену, слишком высокие и пересекающиеся проёмы (0.635167ms)\n✔ validateWall отклоняет стену нулевой длины и неположительные размеры (0.129292ms)\n✔ повторная калибровка: проверяет допустимость проёмов, физические размеры мебели остаются в метрах (0.306875ms)\n✔ computeOpeningWallOffsets вычисляет отступы окна от углов, T-стыков перегородок и соседних проёмов (0.583708ms)\n✔ positionRatioFromLeftOffset / RightOffset и snapOpeningRatioToStep задают точные отступы в метрах (0.27ms)\n✔ computeRulerMeasurement вычисляет длину и проекции ΔX / ΔY с учётом калибровки (0.269792ms)\n✔ describeWallOrientation корректно определяет угол и тип ориентации стены (2.216334ms)\n✔ detectWallsFromImageData распознаёт реальные прямые стены и пересчитывает координаты в масштаб исходной подложки (28.169042ms)\n✔ detectWallsFromImageData отфильтровывает лишние линии: рамку листа, размерные линии, мебель, цветную шкалу и пунктир (25.367208ms)\n✔ detectWallsFromImageData корректно объединяет полые двойные CAD-стены и отсекает одиночные тонкие размерные линии (5.999917ms)\n✔ detectWallsFromImageData на пустом белом изображении возвращает 0 сегментов и понятное сообщение (1.008459ms)\n✔ сериализация и восстановление проекта с подложкой проходят без потери данных (3.855084ms)\n✔ validateAndParseProject отклоняет повреждённый JSON, неверную версию и битые ссылки (0.744083ms)\n✔ sanitizeProjectFilename формирует безопасные имена файлов из названия проекта (0.433125ms)\n✔ floor2DToWorld3D и world3DToFloor2D выполняют точное обратное преобразование (1.908083ms)\n✔ resolveMetersPerUnit использует 0.01 для некалиброванного чертежа (0.208708ms)\n✔ snapWorld3DPoint округляет к шагу 0.25 м при включённой привязке (0.176875ms)\n✔ computeWheelPanDelta панорамирует по тачпаду и блокирует pinch-zoom (ctrlKey) (2.161167ms)\n✔ computeSidebarDragOutcome сворачивает левый и правый сайдбар при перетаскивании к краю (1.876083ms)\n✔ computeSidebarDragOutcome изменяет ширину закреплённого сайдбара в пределах 200..380 px (0.222958ms)\n✔ computeSidebarDragOutcome возвращает скрытый/всплывающий сайдбар в фиксированное состояние при вытягивании (0.169667ms)\n✔ computeSplitRatio ограничивает долю ширины 2D и 3D видов диапазоном 20%..80% (0.142917ms)\n✔ parseLiveNumberDraft динамически парсит числа и безопасно игнорирует незавершённый ввод (0.163125ms)\nℹ tests 26\nℹ suites 0\nℹ pass 26\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 268.120708"
+    },
+    {
+      "name": "lint",
+      "status": "PASS",
+      "command": [
+        "npm",
+        "run",
+        "lint"
+      ],
+      "exit": 0,
+      "evidence": "> react-example@0.0.0 lint\n> tsc --noEmit"
+    },
+    {
+      "name": "build",
+      "status": "PASS",
+      "command": [
+        "npm",
+        "run",
+        "build"
+      ],
+      "exit": 0,
+      "evidence": "> react-example@0.0.0 build\n> vite build\n\nvite v8.4.0 building client environment for production...\ntransforming...\n✓ 1688 modules transformed.\nrendering chunks...\ncomputing gzip size...\ndist/index.html                                1.58 kB │ gzip:   0.72 kB\ndist/assets/recognitionWorker-BwfqLAbt.js     13.33 kB\ndist/assets/pdf.worker.min-CIqJB0yW.mjs    1,271.91 kB\ndist/assets/index-Cy6Ahflc.css                26.38 kB │ gzip:   6.14 kB\ndist/assets/index-C48fZNbd.js              1,474.48 kB │ gzip: 411.39 kB\n\n✓ built in 319ms\n\n(!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:\n  - `__dirname` (vite.config.ts:22:40). Use `import.meta.dirname` instead\nSet `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.\n[plugin builtin:vite-reporter] \n(!) Some chunks are larger than 500 kB after minification. Consider:\n- Using dynamic import() to code-split the application\n- Use build.rolldownOptions.output.codeSplitting to improve chunking: https://rolldown.rs/reference/OutputOptions.codeSplitting\n- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit."
+    },
+    {
+      "name": "geometry",
+      "status": "PASS",
+      "command": [
+        "/opt/homebrew/Cellar/node/26.3.1/bin/node",
+        "--import",
+        "tsx",
+        "--test",
+        "scripts/agent-skills/geometry.mjs"
+      ],
+      "exit": 0,
+      "evidence": "✔ rectangle (1.97175ms)\n✔ open chain (0.156834ms)\n✔ two T junctions (0.291542ms)\n✔ crossing partitions (0.205792ms)\n✔ duplicate (0.188667ms)\n✔ gap within snap (0.113875ms)\n✔ gap beyond snap (0.10075ms)\n✔ zero length rejected at mutation boundary (0.142625ms)\n✔ recalibration (0.153875ms)\n✔ identity across 24 wall orders (1.567125ms)\nℹ {\"minM2\":24,\"maxM2\":24,\"permutations\":24}\n✔ translation across 24 wall orders (0.815417ms)\nℹ {\"minM2\":24,\"maxM2\":24,\"permutations\":24}\n✔ rotation across 24 wall orders (1.092417ms)\nℹ {\"minM2\":23.999999999999996,\"maxM2\":23.999999999999996,\"permutations\":24}\n✔ scale across 24 wall orders (0.725833ms)\nℹ {\"minM2\":96,\"maxM2\":96,\"permutations\":24}\nℹ tests 13\nℹ suites 0\nℹ pass 13\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 186.301958"
+    },
+    {
+      "name": "scene",
+      "status": "PASS",
+      "command": [
+        "/opt/homebrew/Cellar/node/26.3.1/bin/node",
+        "--import",
+        "tsx",
+        "--test",
+        "scripts/agent-skills/scene.mjs"
+      ],
+      "exit": 0,
+      "evidence": "✔ angled wall, openings and furniture at m=1 (11.194333ms)\n✔ angled wall, openings and furniture at m=0.75 (3.208917ms)\n✔ recalibration guards before rebuild (0.371875ms)\nℹ tests 3\nℹ suites 0\nℹ pass 3\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 286.555625"
+    },
+    {
+      "name": "recognition",
+      "status": "WARNING",
+      "command": [
+        "/opt/homebrew/Cellar/node/26.3.1/bin/node",
+        "--import",
+        "tsx",
+        "scripts/agent-skills/recognition.mjs",
+        "--json"
+      ],
+      "exit": 0,
+      "evidence": "{\n  \"dataset\": \"synthetic-v1\",\n  \"mode\": \"balanced\",\n  \"seed\": 4701,\n  \"runs\": 25,\n  \"cpu\": \"Apple M5\",\n  \"node\": \"v26.3.1\",\n  \"rows\": [\n    {\n      \"name\": \"clean\",\n      \"width\": 480,\n      \"height\": 320,\n      \"tp\": 4,\n      \"fp\": 0,\n      \"fn\": 0,\n      \"precision\": 1,\n      \"recall\": 1,\n      \"f1\": 1,\n      \"meanEndpointMaxPx\": 0,\n      \"medianMs\": 2.320625000000007,\n      \"p95Ms\": 3.0059579999999926\n    },\n    {\n      \"name\": \"thin\",\n      \"width\": 480,\n      \"height\": 320,\n      \"tp\": 4,\n      \"fp\": 0,\n      \"fn\": 0,\n      \"precision\": 1,\n      \"recall\": 1,\n      \"f1\": 1,\n      \"meanEndpointMaxPx\": 0,\n      \"medianMs\": 2.316709000000003,\n      \"p95Ms\": 2.6127089999999953\n    },\n    {\n      \"name\": \"resolution\",\n      \"width\": 240,\n      \"height\": 160,\n      \"tp\": 4,\n      \"fp\": 0,\n      \"fn\": 0,\n      \"precision\": 1,\n      \"recall\": 1,\n      \"f1\": 1,\n      \"meanEndpointMaxPx\": 0,\n      \"medianMs\": 0.6829169999999749,\n      \"p95Ms\": 1.6280830000000037\n    },\n    {\n      \"name\": \"noise\",\n      \"width\": 480,\n      \"height\": 320,\n      \"tp\": 4,\n      \"fp\": 0,\n      \"fn\": 0,\n      \"precision\": 1,\n      \"recall\": 1,\n      \"f1\": 1,\n      \"meanEndpointMaxPx\": 0,\n      \"medianMs\": 2.970540999999969,\n      \"p95Ms\": 5.389542000000006\n    },\n    {\n      \"name\": \"gap\",\n      \"width\": 480,\n      \"height\": 320,\n      \"tp\": 3,\n      \"fp\": 2,\n      \"fn\": 1,\n      \"precision\": 0.6,\n      \"recall\": 0.75,\n      \"f1\": 0.6666666666666666,\n      \"meanEndpointMaxPx\": 0,\n      \"medianMs\": 2.5972079999999664,\n      \"p95Ms\": 2.6579999999999586\n    },\n    {\n      \"name\": \"ruler\",\n      \"width\": 480,\n      \"height\": 320,\n      \"tp\": 4,\n      \"fp\": 0,\n      \"fn\": 0,\n      \"precision\": 1,\n      \"recall\": 1,\n      \"f1\": 1,\n      \"meanEndpointMaxPx\": 0,\n      \"medianMs\": 2.5597080000000005,\n      \"p95Ms\": 2.5955829999999764\n    },\n    {\n      \"name\": \"labels\",\n      \"width\": 480,\n      \"height\": 320,\n      \"tp\": 4,\n      \"fp\": 0,\n      \"fn\": 0,\n      \"precision\": 1,\n      \"recall\": 1,\n      \"f1\": 1,\n      \"meanEndpointMaxPx\": 0,\n      \"medianMs\": 2.5695420000000695,\n      \"p95Ms\": 2.6404169999999567\n    },\n    {\n      \"name\": \"symbol\",\n      \"width\": 480,\n      \"height\": 320,\n      \"tp\": 4,\n      \"fp\": 0,\n      \"fn\": 0,\n      \"precision\": 1,\n      \"recall\": 1,\n      \"f1\": 1,\n      \"meanEndpointMaxPx\": 0,\n      \"medianMs\": 2.6210420000001022,\n      \"p95Ms\": 2.642082999999957\n    },\n    {\n      \"name\": \"contrast\",\n      \"width\": 480,\n      \"height\": 320,\n      \"tp\": 0,\n      \"fp\": 0,\n      \"fn\": 4,\n      \"precision\": null,\n      \"recall\": 0,\n      \"f1\": 0,\n      \"meanEndpointMaxPx\": null,\n      \"medianMs\": 1.5230420000000322,\n      \"p95Ms\": 1.5597080000000005\n    },\n    {\n      \"name\": \"diagonal\",\n      \"width\": 480,\n      \"height\": 320,\n      \"tp\": 3,\n      \"fp\": 0,\n      \"fn\": 2,\n      \"precision\": 1,\n      \"recall\": 0.6,\n      \"f1\": 0.75,\n      \"meanEndpointMaxPx\": 2.6666666666666665,\n      \"medianMs\": 2.728375000000028,\n      \"p95Ms\": 2.7733749999999873\n    }\n  ]\n}",
+      "reason": "Stress cases with FP/FN: gap, contrast, diagonal"
+    },
+    {
+      "name": "worker",
+      "status": "FAIL",
+      "command": [
+        "/opt/homebrew/Cellar/node/26.3.1/bin/node",
+        "--import",
+        "tsx",
+        "--test",
+        "scripts/agent-skills/worker.mjs"
+      ],
+      "exit": 1,
+      "evidence": "✖ worker error after transfer returns the same proposals as synchronous fallback (18.24275ms)\nℹ tests 1\nℹ suites 0\nℹ pass 0\nℹ fail 1\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 189.5955\n\n✖ failing tests:\n\ntest at scripts/agent-skills/worker.mjs:6:1\n✖ worker error after transfer returns the same proposals as synchronous fallback (18.24275ms)\n  AssertionError [ERR_ASSERTION]: post-transfer fallback: Изображение подложки слишком мало для анализа. Используйте ручную обводку стен.\n  \n  0 !== 4\n  \n      at TestContext.<anonymous> (file://./scripts/agent-skills/worker.mjs:30:10)\n      at async Test.run (node:internal/test_runner/test:1389:7)\n      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {\n    generatedMessage: false,\n    code: 'ERR_ASSERTION',\n    actual: 0,\n    expected: 4,\n    operator: 'strictEqual',\n    diff: 'simple'\n  }"
+    },
+    {
+      "name": "format",
+      "status": "PASS",
+      "command": [
+        "/opt/homebrew/Cellar/node/26.3.1/bin/node",
+        "--import",
+        "tsx",
+        "--test",
+        "scripts/agent-skills/format.mjs"
+      ],
+      "exit": 0,
+      "evidence": "✔ v1 round trip preserves complete floor and calibration (3.084583ms)\n✔ corrupt syntax and orphan opening (0.334209ms)\n✔ version (0.32875ms)\n✔ missing walls (0.165875ms)\n✔ wrong type (0.163208ms)\n✔ invalid coordinate (0.180083ms)\n✔ negative width (0.295333ms)\n✔ duplicate walls (0.170083ms)\n✔ duplicate objects (0.25875ms)\n✔ duplicate openings (0.248417ms)\n✔ actual UTF-8 bytes at file limit and one beyond (60.912291ms)\n✔ seed 4129, 64 corrupted individual endpoints (7.4905ms)\nℹ tests 12\nℹ suites 0\nℹ pass 12\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 251.238083"
+    },
+    {
+      "name": "browser",
+      "status": "SKIPPED",
+      "exit": null,
+      "reason": "Standalone Node gate does not launch a browser"
+    }
+  ]
+}

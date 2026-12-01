@@ -1,0 +1,12 @@
+{
+  "format": "roomforge",
+  "version": 1,
+  "name": "Проём без стены",
+  "floor": {
+    "calibration": { "metersPerUnit": 1 },
+    "background": null,
+    "walls": [],
+    "openings": [{ "id": "d", "wallId": "missing", "type": "door", "positionRatio": 0.5, "widthMeters": 1, "heightMeters": 2, "sillHeightMeters": 0 }],
+    "objects": []
+  }
+}
