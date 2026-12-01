@@ -85,25 +85,25 @@ export const ToolbarSidebar: React.FC<ToolbarSidebarProps> = ({
   return (
     <aside
       aria-label="Инструменты и каталог объектов"
-      className="w-full bg-white border-r border-[#E2E8F0] flex flex-col h-full overflow-hidden"
+      className="w-full bg-white border-r border-[#D1DCE5] flex flex-col h-full overflow-hidden"
     >
       <div className="flex-1 overflow-y-auto rf-scroll p-3.5 space-y-5">
         {/* Блок инструментов 2D-редактора */}
         <section className="space-y-2">
           <div className="flex items-center justify-between px-1">
-            <h2 className="text-xs font-semibold text-[#475569]">Инструменты</h2>
+            <h2 className="text-xs font-semibold text-[#465B70]">Инструменты</h2>
             {recognitionLocked && (
-              <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#C2410C]">
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#B45309]">
                 <Lock className="w-3 h-3" />
-                Режим проверки
+                Проверка стен
               </span>
             )}
           </div>
 
           {recognitionLocked && (
-            <p className="px-2 py-1.5 rounded bg-[#FFF7ED] border border-[#FED7AA] text-[11px] text-[#9A3412] leading-snug">
-              Доступны «Перемещение» и «Правка стен» (добавление и удаление стен). Подтвердите
-              распознавание в правой панели, чтобы разблокировать остальные инструменты.
+            <p className="px-2.5 py-2 rounded-[5px] bg-[#FFFBEB] border border-[#F5D08A] text-[11px] text-[#78350F] leading-snug">
+              Доступны «Перемещение» и «Правка стен». Подтвердите распознавание в правой панели,
+              чтобы разблокировать остальные инструменты.
             </p>
           )}
 
@@ -121,27 +121,27 @@ export const ToolbarSidebar: React.FC<ToolbarSidebarProps> = ({
                     disabled
                       ? 'Подтвердите или отмените предварительное распознавание в правой панели'
                       : mode === 'wall-edit'
-                        ? 'Клик по стене — показать свойства (удаление — кнопкой в свойствах) · протяжка — добавить стену'
+                        ? 'Клик по стене открывает свойства и кнопку удаления, протяжка добавляет стену'
                         : undefined
                   }
                   onClick={() => onSelectTool(mode)}
                   aria-pressed={active}
-                  className={`w-full px-2.5 py-2 rounded-md text-sm flex items-center justify-between transition-colors ${
+                  className={`w-full px-2.5 py-2 rounded-[5px] text-[13px] flex items-center justify-between transition-colors ${
                     disabled
-                      ? 'text-[#94A3B8] bg-[#F8FAFC] border border-transparent opacity-55 cursor-not-allowed'
+                      ? 'text-[#94A6B8] bg-[#F5F8FA] border border-transparent opacity-60 cursor-not-allowed'
                       : active
                         ? recognitionLocked
-                          ? 'bg-[#FFF7ED] text-[#C2410C] font-semibold border border-[#FDBA74]'
-                          : 'bg-[#EFF6FF] text-[#1D4ED8] font-semibold border border-[#BFDBFE]'
-                        : 'text-[#334155] hover:bg-[#F8FAFC] border border-transparent'
+                          ? 'bg-[#FFF7ED] text-[#B45309] font-semibold border border-[#F3B778]'
+                          : 'bg-[#E8F1FA] text-[#0E4D92] font-semibold border border-[#A8C6E4]'
+                        : 'text-[#283B4E] hover:bg-[#EEF2F5] border border-transparent'
                   }`}
                 >
                   <span className="flex items-center gap-2 min-w-0">
                     <Icon className="w-4 h-4 shrink-0" />
                     <span className="truncate">{label}</span>
                   </span>
-                  <span className="text-[11px] font-mono text-[#64748B] shrink-0">
-                    {disabled ? <Lock className="w-3 h-3 text-[#94A3B8]" /> : shortcut}
+                  <span className="text-[11px] font-mono text-[#647B90] shrink-0">
+                    {disabled ? <Lock className="w-3 h-3 text-[#94A6B8]" /> : shortcut}
                   </span>
                 </button>
               );
@@ -152,26 +152,28 @@ export const ToolbarSidebar: React.FC<ToolbarSidebarProps> = ({
             type="button"
             onClick={onToggleSnap}
             aria-pressed={snapEnabled}
-            className={`w-full mt-1 px-2.5 py-1.5 rounded-md text-xs flex items-center justify-between border transition-colors ${
+            className={`w-full mt-1 px-2.5 py-1.5 rounded-[5px] text-xs flex items-center justify-between border transition-colors ${
               snapEnabled
-                ? 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A] font-medium'
-                : 'bg-white border-[#E2E8F0] text-[#64748B]'
+                ? 'bg-[#EEF2F5] border-[#C4D3DF] text-[#102033] font-semibold'
+                : 'bg-white border-[#D1DCE5] text-[#5A6F84]'
             }`}
           >
             <span className="flex items-center gap-2">
               <Magnet className="w-3.5 h-3.5" />
               Привязка к точкам
             </span>
-            <span className="font-mono text-[11px]">{snapEnabled ? 'Вкл' : 'Выкл'}</span>
+            <span className="text-[11px] font-semibold text-[#0E7490]">
+              {snapEnabled ? 'Вкл' : 'Выкл'}
+            </span>
           </button>
         </section>
 
         {/* Блок PDF-подложки и распознавания */}
         {background && (
-          <section className="pt-4 border-t border-[#E2E8F0] space-y-3">
+          <section className="pt-4 border-t border-[#D1DCE5] space-y-3">
             <div className="flex items-center justify-between px-1">
-              <h2 className="text-xs font-semibold text-[#475569]">Подложка PDF</h2>
-              <span className="text-[11px] font-mono tabular-nums text-[#64748B]">
+              <h2 className="text-xs font-semibold text-[#465B70]">Подложка PDF</h2>
+              <span className="text-[11px] font-mono tabular-nums text-[#5A6F84]">
                 Стр. {background.sourcePage}
               </span>
             </div>
@@ -181,19 +183,21 @@ export const ToolbarSidebar: React.FC<ToolbarSidebarProps> = ({
                 type="button"
                 onClick={onToggleBackground}
                 aria-pressed={showBackground}
-                className="w-full px-2.5 py-1.5 text-xs rounded-md border border-[#E2E8F0] hover:bg-[#F8FAFC] text-[#334155] flex items-center justify-between"
+                className="w-full px-2.5 py-1.5 text-xs rounded-[5px] border border-[#D1DCE5] hover:bg-[#EEF2F5] text-[#283B4E] flex items-center justify-between"
               >
                 <span className="flex items-center gap-1.5">
                   {showBackground ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
                   Видимость чертежа
                 </span>
-                <span className="font-mono text-[11px]">{showBackground ? 'Показан' : 'Скрыт'}</span>
+                <span className="text-[11px] font-medium text-[#465B70]">
+                  {showBackground ? 'Показан' : 'Скрыт'}
+                </span>
               </button>
 
               <div className="space-y-1">
-                <div className="flex items-center justify-between text-xs text-[#475569]">
+                <div className="flex items-center justify-between text-xs text-[#465B70]">
                   <label htmlFor="bg-opacity-slider">Прозрачность</label>
-                  <span className="font-mono tabular-nums text-[11px]">
+                  <span className="font-mono tabular-nums text-[11px] text-[#102033]">
                     {Math.round(backgroundOpacity * 100)}%
                   </span>
                 </div>
@@ -205,17 +209,17 @@ export const ToolbarSidebar: React.FC<ToolbarSidebarProps> = ({
                   step={0.05}
                   value={backgroundOpacity}
                   onChange={(e) => onChangeBackgroundOpacity(Number(e.target.value))}
-                  className="w-full accent-[#2563EB]"
+                  className="w-full accent-[#0E4D92]"
                 />
               </div>
 
               {/* Режим фильтрации при распознавании стен */}
               <div className="space-y-1">
-                <div className="text-[11px] font-medium text-[#475569]">Фильтр распознавания</div>
+                <div className="text-[11px] font-medium text-[#465B70]">Фильтр распознавания</div>
                 <div
                   role="group"
                   aria-label="Режим фильтрации стен"
-                  className="grid grid-cols-3 gap-1 p-0.5 bg-[#F1F5F9] border border-[#E2E8F0] rounded-md"
+                  className="grid grid-cols-3 gap-1 p-0.5 bg-[#EEF2F5] border border-[#D1DCE5] rounded-[5px]"
                 >
                   {RECOGNITION_MODES.map(({ mode, label, hint }) => {
                     const active = recognitionMode === mode;
@@ -226,10 +230,10 @@ export const ToolbarSidebar: React.FC<ToolbarSidebarProps> = ({
                         title={hint}
                         aria-pressed={active}
                         onClick={() => onChangeRecognitionMode(mode)}
-                        className={`py-1 px-1 text-[11px] font-medium rounded transition-colors ${
+                        className={`py-1 px-1 text-[11px] font-semibold rounded-[4px] transition-colors ${
                           active
-                            ? 'bg-white text-[#0F172A] shadow-xs'
-                            : 'text-[#64748B] hover:text-[#0F172A]'
+                            ? 'bg-white text-[#102033]'
+                            : 'text-[#5A6F84] hover:text-[#102033]'
                         }`}
                       >
                         {label}
@@ -243,39 +247,39 @@ export const ToolbarSidebar: React.FC<ToolbarSidebarProps> = ({
                 <button
                   type="button"
                   onClick={onRunRecognition}
-                  className="w-full px-3 py-2 rounded-md text-xs font-medium bg-[#0F172A] text-white hover:bg-[#1E293B] flex items-center justify-center gap-1.5 transition-colors"
+                  className="w-full px-3 py-2 rounded-[5px] text-xs font-semibold bg-[#102033] text-white hover:bg-[#1B334E] flex items-center justify-center gap-1.5 transition-colors"
                 >
                   <ScanLine className="w-3.5 h-3.5" />
                   Распознать стены
                 </button>
               ) : (
                 <div className="flex items-center gap-1.5">
-                  <div className="flex-1 px-2.5 py-2 rounded-md text-xs bg-[#EFF6FF] border border-[#BFDBFE] text-[#1D4ED8] font-medium text-center">
+                  <div className="flex-1 px-2.5 py-2 rounded-[5px] text-xs bg-[#E8F1FA] border border-[#A8C6E4] text-[#0E4D92] font-semibold text-center">
                     Анализ чертежа...
                   </div>
                   <button
                     type="button"
                     onClick={onCancelRecognitionJob}
                     aria-label="Отменить распознавание"
-                    className="p-2 rounded-md border border-[#CBD5E1] text-[#475569] hover:text-[#DC2626]"
+                    className="p-2 rounded-[5px] border border-[#C4D3DF] text-[#465B70] hover:text-[#C81E1E]"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
                 </div>
               )}
-              <p className="text-[11px] text-[#64748B] leading-snug">
-                После анализа включится «Правка стен»: клик по стене показывает её свойства и
-                кнопку удаления, точки концов можно двигать, а протяжка добавляет пропущенные стены.
+              <p className="text-[11px] text-[#5A6F84] leading-snug">
+                После анализа включится «Правка стен»: клик по стене открывает свойства и кнопку
+                удаления, концы отрезков можно двигать, а протяжка добавляет пропущенные стены.
               </p>
             </div>
           </section>
         )}
 
         {/* Каталог торгового оборудования */}
-        <section className="pt-4 border-t border-[#E2E8F0] space-y-2">
+        <section className="pt-4 border-t border-[#D1DCE5] space-y-2">
           <div className="flex items-center justify-between gap-2 px-1">
-            <h2 className="text-xs font-semibold text-[#475569] truncate">Торговое оборудование</h2>
-            <span className="text-[10px] text-[#64748B] whitespace-nowrap shrink-0">2D / 3D</span>
+            <h2 className="text-xs font-semibold text-[#465B70] truncate">Торговое оборудование</h2>
+            <span className="text-[11px] text-[#5A6F84] whitespace-nowrap shrink-0">2D / 3D</span>
           </div>
           <div className="space-y-1">
             {retailItems.map((item) => {
@@ -292,16 +296,16 @@ export const ToolbarSidebar: React.FC<ToolbarSidebarProps> = ({
                   }
                   onClick={() => onSelectCatalogKind(item.kind)}
                   aria-pressed={active}
-                  className={`w-full px-2.5 py-2 rounded-md text-left border transition-colors flex items-center justify-between gap-2 ${
+                  className={`w-full px-2.5 py-2 rounded-[5px] text-left border transition-colors flex items-center justify-between gap-2 ${
                     recognitionLocked
-                      ? 'bg-[#F8FAFC] border-[#E2E8F0] text-[#94A3B8] opacity-55 cursor-not-allowed'
+                      ? 'bg-[#F5F8FA] border-[#D1DCE5] text-[#94A6B8] opacity-60 cursor-not-allowed'
                       : active
-                        ? 'bg-[#EFF6FF] border-[#2563EB] text-[#1D4ED8]'
-                        : 'bg-white border-[#E2E8F0] hover:border-[#94A3B8] text-[#0F172A]'
+                        ? 'bg-[#E8F1FA] border-[#0E4D92] text-[#0E4D92]'
+                        : 'bg-white border-[#D1DCE5] hover:border-[#8EA3B5] text-[#102033]'
                   }`}
                 >
                   <span className="text-xs font-medium truncate">{item.nameRu}</span>
-                  <span className="text-[11px] font-mono tabular-nums text-[#64748B] shrink-0">
+                  <span className="text-[11px] font-mono tabular-nums text-[#5A6F84] shrink-0">
                     {item.defaultWidthMeters.toFixed(1)}×{item.defaultDepthMeters.toFixed(1)} м
                   </span>
                 </button>
@@ -311,8 +315,8 @@ export const ToolbarSidebar: React.FC<ToolbarSidebarProps> = ({
         </section>
 
         {/* Каталог мебели */}
-        <section className="pt-4 border-t border-[#E2E8F0] space-y-2">
-          <h2 className="text-xs font-semibold text-[#475569] px-1">Мебель</h2>
+        <section className="pt-4 border-t border-[#D1DCE5] space-y-2">
+          <h2 className="text-xs font-semibold text-[#465B70] px-1">Мебель</h2>
           <div className="space-y-1">
             {homeItems.map((item) => {
               const active = !recognitionLocked && tool === 'object' && activeCatalogKind === item.kind;
@@ -328,16 +332,16 @@ export const ToolbarSidebar: React.FC<ToolbarSidebarProps> = ({
                   }
                   onClick={() => onSelectCatalogKind(item.kind)}
                   aria-pressed={active}
-                  className={`w-full px-2.5 py-2 rounded-md text-left border transition-colors flex items-center justify-between gap-2 ${
+                  className={`w-full px-2.5 py-2 rounded-[5px] text-left border transition-colors flex items-center justify-between gap-2 ${
                     recognitionLocked
-                      ? 'bg-[#F8FAFC] border-[#E2E8F0] text-[#94A3B8] opacity-55 cursor-not-allowed'
+                      ? 'bg-[#F5F8FA] border-[#D1DCE5] text-[#94A6B8] opacity-60 cursor-not-allowed'
                       : active
-                        ? 'bg-[#EFF6FF] border-[#2563EB] text-[#1D4ED8]'
-                        : 'bg-white border-[#E2E8F0] hover:border-[#94A3B8] text-[#0F172A]'
+                        ? 'bg-[#E8F1FA] border-[#0E4D92] text-[#0E4D92]'
+                        : 'bg-white border-[#D1DCE5] hover:border-[#8EA3B5] text-[#102033]'
                   }`}
                 >
                   <span className="text-xs font-medium truncate">{item.nameRu}</span>
-                  <span className="text-[11px] font-mono tabular-nums text-[#64748B] shrink-0">
+                  <span className="text-[11px] font-mono tabular-nums text-[#5A6F84] shrink-0">
                     {item.defaultWidthMeters.toFixed(1)}×{item.defaultDepthMeters.toFixed(1)} м
                   </span>
                 </button>

@@ -1,8 +1,15 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: "Manrope", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-rf-paper: #eef2f5;
+  --color-rf-sheet: #ffffff;
+  --color-rf-ink: #102033;
+  --color-rf-cobalt: #0e4d92;
+  --color-rf-teal: #0e7490;
+  --color-rf-line: #d1dce5;
 }
 
 @layer base {
@@ -14,8 +21,8 @@
     margin: 0;
     padding: 0;
     font-family: var(--font-sans);
-    color: #0f172a;
-    background-color: #f8f9fa;
+    color: #102033;
+    background-color: #eef2f5;
   }
 
   button:not(:disabled),
@@ -23,10 +30,44 @@
   summary {
     cursor: pointer;
   }
+
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  a:focus-visible {
+    outline: 2px solid #0e4d92;
+    outline-offset: 2px;
+  }
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+/* Single orchestrated blueprint stroke reveal on StartScreen */
+@keyframes rf-blueprint-draw {
+  from {
+    stroke-dashoffset: 420;
+    opacity: 0.25;
+  }
+  to {
+    stroke-dashoffset: 0;
+    opacity: 1;
+  }
+}
+
+.rf-blueprint-stroke {
+  stroke-dasharray: 420;
+  stroke-dashoffset: 0;
+  animation: rf-blueprint-draw 900ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rf-blueprint-stroke {
+    animation: none;
+    stroke-dasharray: none;
+    stroke-dashoffset: 0;
+  }
 }
 
 /* Subtle custom scrollbars for CAD inspector panels */
@@ -38,9 +79,9 @@
   background: transparent;
 }
 .rf-scroll::-webkit-scrollbar-thumb {
-  background: #cbd5e1;
+  background: #bccad6;
   border-radius: 3px;
 }
 .rf-scroll::-webkit-scrollbar-thumb:hover {
-  background: #94a3b8;
+  background: #8ea3b5;
 }

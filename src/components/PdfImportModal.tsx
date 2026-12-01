@@ -51,21 +51,21 @@ export const PdfImportModal: React.FC<PdfImportModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-6"
+      className="fixed inset-0 z-50 bg-[#102033]/55 flex items-center justify-center p-6"
       role="dialog"
       aria-modal="true"
       aria-labelledby="pdf-modal-title"
     >
-      <div className="bg-white border border-[#E2E8F0] rounded-lg w-full max-w-3xl max-h-[85vh] flex flex-col overflow-hidden shadow-xl">
-        <div className="px-6 py-4 border-b border-[#E2E8F0] flex items-center justify-between gap-4">
+      <div className="bg-white border border-[#C4D3DF] rounded-[6px] w-full max-w-3xl max-h-[85vh] flex flex-col overflow-hidden shadow-xl">
+        <div className="px-6 py-4 border-b border-[#D1DCE5] flex items-center justify-between gap-4">
           <div className="flex items-center gap-2.5 min-w-0">
-            <FileText className="w-5 h-5 text-[#2563EB] shrink-0" />
+            <FileText className="w-5 h-5 text-[#0E4D92] shrink-0" />
             <div className="min-w-0">
-              <h2 id="pdf-modal-title" className="text-base font-semibold text-[#0F172A] truncate">
-                Выбор страницы PDF — {session.fileName}
+              <h2 id="pdf-modal-title" className="text-base font-bold text-[#102033] truncate">
+                Выбор страницы PDF ({session.fileName})
               </h2>
-              <p className="text-xs text-[#64748B] tabular-nums">
-                Страница {selectedPage} из {session.numPages} · В проект сохраняется только выбранная страница
+              <p className="text-xs text-[#5A6F84] tabular-nums">
+                Страница {selectedPage} из {session.numPages}. В проект сохраняется только выбранный лист.
               </p>
             </div>
           </div>
@@ -74,7 +74,7 @@ export const PdfImportModal: React.FC<PdfImportModalProps> = ({
             onClick={onCancel}
             disabled={isRasterizing}
             aria-label="Закрыть окно выбора страницы"
-            className="p-1.5 rounded-md text-[#64748B] hover:text-[#0F172A] hover:bg-[#F1F5F9]"
+            className="p-1.5 rounded-[4px] text-[#5A6F84] hover:text-[#102033] hover:bg-[#EEF2F5]"
           >
             <X className="w-4 h-4" />
           </button>
@@ -82,7 +82,7 @@ export const PdfImportModal: React.FC<PdfImportModalProps> = ({
 
         <div className="p-6 overflow-y-auto rf-scroll flex-1 space-y-4">
           {previewError && (
-            <div className="text-xs text-[#B45309] bg-[#FFFBEB] border border-[#FDE68A] rounded-md px-3 py-2">
+            <div className="text-xs text-[#92400E] bg-[#FFFBEB] border border-[#F5D08A] rounded-[5px] px-3 py-2">
               {previewError}
             </div>
           )}
@@ -98,13 +98,13 @@ export const PdfImportModal: React.FC<PdfImportModalProps> = ({
                   onClick={() => setSelectedPage(pageNum)}
                   disabled={isRasterizing}
                   aria-pressed={isSelected}
-                  className={`text-left rounded-md border p-2.5 transition-colors flex flex-col gap-2 ${
+                  className={`text-left rounded-[5px] border p-2.5 transition-colors flex flex-col gap-2 ${
                     isSelected
-                      ? 'border-[#2563EB] bg-[#EFF6FF] ring-2 ring-[#2563EB]/25'
-                      : 'border-[#E2E8F0] bg-[#F8FAFC] hover:border-[#94A3B8]'
+                      ? 'border-[#0E4D92] bg-[#E8F1FA] ring-2 ring-[#0E4D92]/20'
+                      : 'border-[#D1DCE5] bg-[#F5F8FA] hover:border-[#8EA3B5]'
                   }`}
                 >
-                  <div className="aspect-[4/3] w-full bg-white border border-[#E2E8F0] rounded flex items-center justify-center overflow-hidden">
+                  <div className="aspect-[4/3] w-full bg-white border border-[#D1DCE5] rounded-[3px] flex items-center justify-center overflow-hidden">
                     {thumb ? (
                       <img
                         src={thumb}
@@ -112,17 +112,17 @@ export const PdfImportModal: React.FC<PdfImportModalProps> = ({
                         className="w-full h-full object-contain"
                       />
                     ) : (
-                      <span className="text-xs text-[#94A3B8] font-mono tabular-nums">
+                      <span className="text-xs text-[#8EA3B5] font-mono tabular-nums">
                         Стр. {pageNum}
                       </span>
                     )}
                   </div>
                   <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-[#0F172A] tabular-nums">
-                      Страница {pageNum}
+                    <span className="font-semibold text-[#102033] tabular-nums">
+                      Лист {pageNum}
                     </span>
                     {isSelected && (
-                      <span className="text-[#2563EB] font-semibold">Выбрана</span>
+                      <span className="text-[#0E4D92] font-semibold">Выбран</span>
                     )}
                   </div>
                 </button>
@@ -131,16 +131,16 @@ export const PdfImportModal: React.FC<PdfImportModalProps> = ({
           </div>
         </div>
 
-        <div className="px-6 py-4 border-t border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between gap-4">
-          <div className="text-xs text-[#475569] tabular-nums">
-            Выбрана страница <strong className="text-[#0F172A]">{selectedPage}</strong> из {session.numPages}
+        <div className="px-6 py-4 border-t border-[#D1DCE5] bg-[#F5F8FA] flex items-center justify-between gap-4">
+          <div className="text-xs text-[#465B70] tabular-nums">
+            Выбран лист <strong className="text-[#102033]">{selectedPage}</strong> из {session.numPages}
           </div>
           <div className="flex items-center gap-2.5">
             <button
               type="button"
               onClick={onCancel}
               disabled={isRasterizing}
-              className="px-4 py-2 text-sm font-medium rounded-md border border-[#CBD5E1] bg-white text-[#334155] hover:bg-[#F1F5F9] whitespace-nowrap"
+              className="px-4 py-2 text-sm font-semibold rounded-[5px] border border-[#C4D3DF] bg-white text-[#283B4E] hover:bg-[#EEF2F5] whitespace-nowrap"
             >
               Отмена
             </button>
@@ -148,7 +148,7 @@ export const PdfImportModal: React.FC<PdfImportModalProps> = ({
               type="button"
               onClick={() => onConfirmPage(selectedPage)}
               disabled={isRasterizing}
-              className="px-4 py-2 text-sm font-medium rounded-md bg-[#2563EB] text-white hover:bg-[#1D4ED8] disabled:opacity-60 whitespace-nowrap"
+              className="px-4 py-2 text-sm font-semibold rounded-[5px] bg-[#0E4D92] text-white hover:bg-[#0B3D75] disabled:opacity-60 whitespace-nowrap"
             >
               {isRasterizing ? 'Растеризация...' : `Использовать страницу ${selectedPage}`}
             </button>

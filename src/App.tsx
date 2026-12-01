@@ -4,7 +4,6 @@ import {
   FilePlus2,
   FileUp,
   FolderOpen,
-  Layers,
   Redo2,
   Save,
   Undo2,
@@ -941,7 +940,7 @@ export default function App() {
 
   return (
     <div
-      className="h-screen w-screen overflow-hidden flex flex-col bg-[#F8F9FA] text-[#0F172A]"
+      className="h-screen w-screen overflow-hidden flex flex-col bg-[#EEF2F5] text-[#102033]"
       data-screen={screen}
       data-view={viewMode}
       data-calibrated={store.project.floor.calibration ? 'true' : 'false'}
@@ -969,7 +968,7 @@ export default function App() {
       ) : (
         <>
           {/* Верхняя панель рабочего пространства */}
-          <header className="h-14 shrink-0 bg-white border-b border-[#E2E8F0] px-4 flex items-center justify-between gap-4">
+          <header className="h-13 shrink-0 bg-white border-b border-[#D1DCE5] px-4 flex items-center justify-between gap-4">
             {/* Левая группа: бренд + название проекта + статус сохранения */}
             <div className="flex items-center gap-3 min-w-0">
               <button
@@ -982,15 +981,27 @@ export default function App() {
                   )
                 }
                 title="На стартовый экран RoomForge"
-                className="flex items-center gap-2 text-[#0F172A] hover:text-[#2563EB] transition-colors shrink-0 whitespace-nowrap"
+                className="flex items-center gap-2 text-[#102033] hover:text-[#0E4D92] transition-colors shrink-0 whitespace-nowrap"
               >
-                <span className="w-7 h-7 rounded bg-[#0F172A] text-white flex items-center justify-center">
-                  <Layers className="w-3.5 h-3.5" />
-                </span>
-                <span className="font-bold text-sm tracking-tight">RoomForge</span>
+                <svg viewBox="0 0 28 28" fill="none" className="w-6 h-6 shrink-0" aria-hidden="true">
+                  <rect width="28" height="28" rx="4" fill="#102033" />
+                  <path
+                    d="M6.5 21.5V6.5H21.5V15.5M6.5 14H14.5V21.5H11"
+                    stroke="#FFFFFF"
+                    strokeWidth="2"
+                    strokeLinecap="square"
+                  />
+                  <path
+                    d="M15.5 21.5A5.5 5.5 0 0 1 21 16"
+                    stroke="#67C3E0"
+                    strokeWidth="1.6"
+                    strokeDasharray="2 2"
+                  />
+                </svg>
+                <span className="font-bold text-sm tracking-[-0.02em]">RoomForge</span>
               </button>
 
-              <span className="text-[#CBD5E1]" aria-hidden="true">
+              <span className="text-[#BCCAD6]" aria-hidden="true">
                 /
               </span>
 
@@ -1013,7 +1024,7 @@ export default function App() {
                       setEditingTitle(false);
                     }}
                     autoFocus
-                    className="px-2 py-1 text-sm font-medium border border-[#2563EB] rounded bg-white text-[#0F172A] focus:outline-none w-52"
+                    className="px-2 py-1 text-sm font-medium border border-[#0E4D92] rounded-[4px] bg-white text-[#102033] focus:outline-none w-52"
                   />
                 </form>
               ) : (
@@ -1024,7 +1035,7 @@ export default function App() {
                     setEditingTitle(true);
                   }}
                   title="Нажмите, чтобы переименовать проект"
-                  className="text-sm font-semibold text-[#0F172A] hover:text-[#2563EB] truncate max-w-[220px]"
+                  className="text-sm font-semibold text-[#102033] hover:text-[#0E4D92] truncate max-w-[220px]"
                 >
                   {store.project.name}
                 </button>
@@ -1032,11 +1043,11 @@ export default function App() {
 
               <span
                 data-testid="unsaved-status"
-                className={`text-xs whitespace-nowrap shrink-0 ${
-                  store.isDirty ? 'text-[#B45309] font-medium' : 'text-[#64748B]'
+                className={`text-xs whitespace-nowrap shrink-0 pl-2 border-l border-[#D1DCE5] ${
+                  store.isDirty ? 'text-[#B45309] font-semibold' : 'text-[#5A6F84]'
                 }`}
               >
-                · {store.isDirty ? 'Не сохранено' : 'Сохранено'}
+                {store.isDirty ? 'Есть несохранённые правки' : 'Сохранено'}
               </span>
             </div>
 
@@ -1044,7 +1055,7 @@ export default function App() {
             <div
               role="tablist"
               aria-label="Режим отображения"
-              className="flex items-center p-0.5 bg-[#F1F5F9] border border-[#E2E8F0] rounded-md shrink-0"
+              className="flex items-center p-0.5 bg-[#EEF2F5] border border-[#D1DCE5] rounded-[5px] shrink-0"
             >
               {(
                 [
@@ -1059,10 +1070,10 @@ export default function App() {
                   role="tab"
                   aria-selected={viewMode === mode}
                   onClick={() => setViewMode(mode)}
-                  className={`px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                  className={`px-3 py-1 text-xs font-semibold rounded-[4px] transition-colors whitespace-nowrap ${
                     viewMode === mode
-                      ? 'bg-white text-[#0F172A] shadow-xs'
-                      : 'text-[#475569] hover:text-[#0F172A]'
+                      ? 'bg-[#102033] text-white'
+                      : 'text-[#465B70] hover:text-[#102033]'
                   }`}
                 >
                   {label}
@@ -1078,7 +1089,7 @@ export default function App() {
                 disabled={!store.canUndo || Boolean(recognitionProposal)}
                 aria-label="Отменить действие"
                 title="Отменить (Ctrl+Z)"
-                className="p-2 rounded-md text-[#475569] hover:bg-[#F1F5F9] disabled:opacity-35"
+                className="p-2 rounded-[4px] text-[#465B70] hover:bg-[#EEF2F5] hover:text-[#102033] disabled:opacity-35"
               >
                 <Undo2 className="w-4 h-4" />
               </button>
@@ -1088,17 +1099,17 @@ export default function App() {
                 disabled={!store.canRedo || Boolean(recognitionProposal)}
                 aria-label="Повторить действие"
                 title="Повторить (Ctrl+Y)"
-                className="p-2 rounded-md text-[#475569] hover:bg-[#F1F5F9] disabled:opacity-35"
+                className="p-2 rounded-[4px] text-[#465B70] hover:bg-[#EEF2F5] hover:text-[#102033] disabled:opacity-35"
               >
                 <Redo2 className="w-4 h-4" />
               </button>
 
-              <div className="w-px h-5 bg-[#E2E8F0] mx-1" aria-hidden="true" />
+              <div className="w-px h-5 bg-[#D1DCE5] mx-1" aria-hidden="true" />
 
               <button
                 type="button"
                 onClick={handleNewProject}
-                className="px-2.5 py-1.5 text-xs font-medium rounded-md text-[#334155] hover:bg-[#F1F5F9] inline-flex items-center gap-1.5 whitespace-nowrap"
+                className="px-2.5 py-1.5 text-xs font-medium rounded-[4px] text-[#32465A] hover:bg-[#EEF2F5] hover:text-[#102033] inline-flex items-center gap-1.5 whitespace-nowrap"
               >
                 <FilePlus2 className="w-3.5 h-3.5" />
                 Новый
@@ -1106,7 +1117,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleTriggerPdfUpload}
-                className="px-2.5 py-1.5 text-xs font-medium rounded-md text-[#334155] hover:bg-[#F1F5F9] inline-flex items-center gap-1.5 whitespace-nowrap"
+                className="px-2.5 py-1.5 text-xs font-medium rounded-[4px] text-[#32465A] hover:bg-[#EEF2F5] hover:text-[#102033] inline-flex items-center gap-1.5 whitespace-nowrap"
               >
                 <FileUp className="w-3.5 h-3.5" />
                 PDF
@@ -1114,7 +1125,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleTriggerOpenProject}
-                className="px-2.5 py-1.5 text-xs font-medium rounded-md text-[#334155] hover:bg-[#F1F5F9] inline-flex items-center gap-1.5 whitespace-nowrap"
+                className="px-2.5 py-1.5 text-xs font-medium rounded-[4px] text-[#32465A] hover:bg-[#EEF2F5] hover:text-[#102033] inline-flex items-center gap-1.5 whitespace-nowrap"
               >
                 <FolderOpen className="w-3.5 h-3.5" />
                 Открыть
@@ -1122,7 +1133,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleExportPng}
-                className="px-2.5 py-1.5 text-xs font-medium rounded-md border border-[#CBD5E1] bg-white text-[#0F172A] hover:bg-[#F8FAFC] inline-flex items-center gap-1.5 whitespace-nowrap"
+                className="px-2.5 py-1.5 text-xs font-semibold rounded-[4px] border border-[#C4D3DF] bg-white text-[#102033] hover:border-[#0E4D92] hover:text-[#0E4D92] inline-flex items-center gap-1.5 whitespace-nowrap"
               >
                 <Camera className="w-3.5 h-3.5" />
                 PNG 3D
@@ -1130,7 +1141,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleSaveProject}
-                className="px-3 py-1.5 text-xs font-medium rounded-md bg-[#2563EB] text-white hover:bg-[#1D4ED8] inline-flex items-center gap-1.5 whitespace-nowrap"
+                className="px-3 py-1.5 text-xs font-semibold rounded-[4px] bg-[#0E4D92] text-white hover:bg-[#0B3D75] inline-flex items-center gap-1.5 whitespace-nowrap"
               >
                 <Save className="w-3.5 h-3.5" />
                 Сохранить
@@ -1144,10 +1155,10 @@ export default function App() {
               role={errorBanner ? 'alert' : 'status'}
               className={`px-4 py-2 text-xs flex items-center justify-between gap-4 border-b shrink-0 ${
                 errorBanner
-                  ? 'bg-[#FEF2F2] border-[#FECACA] text-[#991B1B]'
+                  ? 'bg-[#FEF2F2] border-[#F5B8B8] text-[#991B1B]'
                   : busyMessage
-                    ? 'bg-[#EFF6FF] border-[#BFDBFE] text-[#1E40AF]'
-                    : 'bg-[#F0FDF4] border-[#BBF7D0] text-[#166534]'
+                    ? 'bg-[#E8F1FA] border-[#B5CEE8] text-[#0E4D92]'
+                    : 'bg-[#EBF7F5] border-[#B8DFDA] text-[#0F524C]'
               }`}
             >
               <span>{errorBanner ?? busyMessage ?? statusNotice}</span>
@@ -1157,7 +1168,7 @@ export default function App() {
                   setErrorBanner(null);
                   setStatusNotice(null);
                 }}
-                className="font-medium underline whitespace-nowrap shrink-0"
+                className="font-semibold underline whitespace-nowrap shrink-0"
               >
                 Закрыть
               </button>
@@ -1178,7 +1189,7 @@ export default function App() {
                 title="Наведите, чтобы открыть левую панель, или потяните вправо для закрепления"
                 className="absolute left-0 top-0 bottom-0 w-3.5 z-30 cursor-col-resize group flex items-center justify-start"
               >
-                <span className="w-1 h-14 rounded-r bg-[#CBD5E1] group-hover:bg-[#2563EB] transition-colors" />
+                <span className="w-1 h-14 rounded-r bg-[#BCCAD6] group-hover:bg-[#0E4D92] transition-colors" />
               </div>
             )}
 
@@ -1271,10 +1282,10 @@ export default function App() {
                     <span
                       className={`w-[3px] h-12 rounded-full transition-colors ${
                         willCollapse
-                          ? 'bg-[#EA580C]'
+                          ? 'bg-[#C2410C]'
                           : isDraggingLeft
-                            ? 'bg-[#2563EB]'
-                            : 'bg-transparent group-hover:bg-[#2563EB]'
+                            ? 'bg-[#0E4D92]'
+                            : 'bg-transparent group-hover:bg-[#0E4D92]'
                       }`}
                     />
                   </div>
@@ -1330,18 +1341,18 @@ export default function App() {
                   role="separator"
                   aria-orientation="vertical"
                   aria-label="Изменить ширину 2D и 3D видов"
-                  title="Потяните, чтобы изменить ширину 2D и 3D видов · двойной клик — 50 / 50"
+                  title="Потяните, чтобы изменить ширину 2D и 3D видов (двойной клик — 50 / 50)"
                   onPointerDown={startSplitDrag}
                   onDoubleClick={() => setSplitRatio(0.5)}
                   className={`relative w-1.5 shrink-0 z-20 cursor-col-resize flex items-center justify-center transition-colors group ${
-                    isDraggingSplit ? 'bg-[#BFDBFE]' : 'bg-[#E2E8F0] hover:bg-[#BFDBFE]'
+                    isDraggingSplit ? 'bg-[#B5CEE8]' : 'bg-[#D1DCE5] hover:bg-[#B5CEE8]'
                   }`}
                 >
                   <span
                     className={`w-[3px] h-12 rounded-full transition-colors ${
                       isDraggingSplit
-                        ? 'bg-[#1D4ED8]'
-                        : 'bg-[#94A3B8] group-hover:bg-[#1D4ED8]'
+                        ? 'bg-[#0E4D92]'
+                        : 'bg-[#8EA3B5] group-hover:bg-[#0E4D92]'
                     }`}
                   />
                 </div>
@@ -1390,7 +1401,7 @@ export default function App() {
                 title="Наведите, чтобы открыть правую панель, или потяните влево для закрепления"
                 className="absolute right-0 top-0 bottom-0 w-3.5 z-30 cursor-col-resize group flex items-center justify-end"
               >
-                <span className="w-1 h-14 rounded-l bg-[#CBD5E1] group-hover:bg-[#2563EB] transition-colors" />
+                <span className="w-1 h-14 rounded-l bg-[#BCCAD6] group-hover:bg-[#0E4D92] transition-colors" />
               </div>
             )}
 
@@ -1437,10 +1448,10 @@ export default function App() {
                     <span
                       className={`w-[3px] h-12 rounded-full transition-colors ${
                         willCollapse
-                          ? 'bg-[#EA580C]'
+                          ? 'bg-[#C2410C]'
                           : isDraggingRight
-                            ? 'bg-[#2563EB]'
-                            : 'bg-transparent group-hover:bg-[#2563EB]'
+                            ? 'bg-[#0E4D92]'
+                            : 'bg-transparent group-hover:bg-[#0E4D92]'
                       }`}
                     />
                   </div>
@@ -1500,29 +1511,27 @@ export default function App() {
           </div>
 
           {/* Нижняя информационная строка (только реальное состояние инструмента и калибровки) */}
-          <footer className="h-7 shrink-0 bg-white border-t border-[#E2E8F0] px-4 text-[11px] text-[#475569] flex items-center justify-between gap-4">
+          <footer className="h-7 shrink-0 bg-white border-t border-[#D1DCE5] px-4 text-[11px] text-[#465B70] flex items-center justify-between gap-4">
             <div className="flex items-center gap-3 min-w-0">
-              <span className="font-medium text-[#0F172A] whitespace-nowrap">
+              <span className="font-semibold text-[#102033] whitespace-nowrap">
                 Инструмент: {TOOL_LABELS_RU[store.tool]}
               </span>
-              <span className="text-[#CBD5E1]" aria-hidden="true">
-                ·
-              </span>
+              <span className="w-px h-3 bg-[#D1DCE5]" aria-hidden="true" />
               <span className="whitespace-nowrap">
                 Калибровка:{' '}
                 {store.project.floor.calibration ? (
-                  <strong className="text-[#15803D] font-medium">
+                  <strong className="text-[#0E7490] font-semibold">
                     задана (метрические размеры)
                   </strong>
                 ) : (
-                  <strong className="text-[#B45309] font-medium">
+                  <strong className="text-[#B45309] font-semibold">
                     требуется калибровка масштаба
                   </strong>
                 )}
               </span>
             </div>
-            <span className="text-[#64748B] truncate">
-              Инструмент предварительного планирования · Площади рассчитываются по осевым линиям стен
+            <span className="text-[#5A6F84] truncate">
+              Площади рассчитываются по осевым линиям стен
             </span>
           </footer>
         </>

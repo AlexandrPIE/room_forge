@@ -22,44 +22,44 @@ export const ConfirmDialog: React.FC<ConfirmDialogProps> = ({
 }) => {
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-900/45 flex items-center justify-center p-6"
+      className="fixed inset-0 z-50 bg-[#102033]/55 flex items-center justify-center p-6"
       role="dialog"
       aria-modal="true"
       aria-labelledby="confirm-dialog-title"
     >
-      <div className="bg-white border border-[#E2E8F0] rounded-lg w-full max-w-md shadow-xl overflow-hidden">
+      <div className="bg-white border border-[#C4D3DF] rounded-[6px] w-full max-w-md shadow-xl overflow-hidden">
         <div className="p-6 space-y-3">
           <div className="flex items-start gap-3">
             <div
-              className={`w-9 h-9 rounded-md flex items-center justify-center shrink-0 ${
-                destructive ? 'bg-[#FEF2F2] text-[#DC2626]' : 'bg-[#FFFBEB] text-[#D97706]'
+              className={`w-9 h-9 rounded-[5px] flex items-center justify-center shrink-0 ${
+                destructive ? 'bg-[#FEF2F2] text-[#C81E1E]' : 'bg-[#FFFBEB] text-[#B45309]'
               }`}
             >
               <AlertTriangle className="w-5 h-5" />
             </div>
             <div className="space-y-1.5">
-              <h2 id="confirm-dialog-title" className="text-base font-semibold text-[#0F172A]">
+              <h2 id="confirm-dialog-title" className="text-base font-bold text-[#102033]">
                 {title}
               </h2>
-              <p className="text-sm text-[#475569] leading-relaxed">{message}</p>
+              <p className="text-sm text-[#465B70] leading-relaxed">{message}</p>
             </div>
           </div>
         </div>
-        <div className="px-6 py-3.5 bg-[#F8FAFC] border-t border-[#E2E8F0] flex items-center justify-end gap-2.5">
+        <div className="px-6 py-3.5 bg-[#F5F8FA] border-t border-[#D1DCE5] flex items-center justify-end gap-2.5">
           <button
             type="button"
             onClick={onCancel}
-            className="px-4 py-2 text-sm font-medium rounded-md border border-[#CBD5E1] bg-white text-[#334155] hover:bg-[#F1F5F9] whitespace-nowrap"
+            className="px-4 py-2 text-sm font-semibold rounded-[5px] border border-[#C4D3DF] bg-white text-[#283B4E] hover:bg-[#EEF2F5] whitespace-nowrap"
           >
             {cancelLabel}
           </button>
           <button
             type="button"
             onClick={onConfirm}
-            className={`px-4 py-2 text-sm font-medium rounded-md text-white whitespace-nowrap ${
+            className={`px-4 py-2 text-sm font-semibold rounded-[5px] text-white whitespace-nowrap ${
               destructive
-                ? 'bg-[#DC2626] hover:bg-[#B91C1C]'
-                : 'bg-[#2563EB] hover:bg-[#1D4ED8]'
+                ? 'bg-[#C81E1E] hover:bg-[#A61717]'
+                : 'bg-[#0E4D92] hover:bg-[#0B3D75]'
             }`}
           >
             {confirmLabel}
