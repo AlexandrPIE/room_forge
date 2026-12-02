@@ -1,0 +1,303 @@
+
+{
+  "format": "roomforge",
+  "version": 1,
+  "name": "RoomForge Retail Store",
+  "floor": {
+    "background": null,
+    "calibration": {
+      "metersPerUnit": 1
+    },
+    "walls": [
+      {
+        "id": "wall-01",
+        "start": { "x": 0, "y": 0 },
+        "end": { "x": 12, "y": 0 },
+        "thicknessMeters": 0.3,
+        "heightMeters": 3.2
+      },
+      {
+        "id": "wall-02",
+        "start": { "x": 12, "y": 0 },
+        "end": { "x": 12, "y": 8 },
+        "thicknessMeters": 0.3,
+        "heightMeters": 3.2
+      },
+      {
+        "id": "wall-03",
+        "start": { "x": 0, "y": 8 },
+        "end": { "x": 12, "y": 8 },
+        "thicknessMeters": 0.3,
+        "heightMeters": 3.2
+      },
+      {
+        "id": "wall-04",
+        "start": { "x": 0, "y": 0 },
+        "end": { "x": 0, "y": 8 },
+        "thicknessMeters": 0.3,
+        "heightMeters": 3.2
+      },
+      {
+        "id": "wall-05",
+        "start": { "x": 5, "y": 0 },
+        "end": { "x": 5, "y": 8 },
+        "thicknessMeters": 0.15,
+        "heightMeters": 3.2
+      },
+      {
+        "id": "wall-06",
+        "start": { "x": 5, "y": 4 },
+        "end": { "x": 12, "y": 4 },
+        "thicknessMeters": 0.15,
+        "heightMeters": 3.2
+      }
+    ],
+    "openings": [
+      {
+        "id": "door-main",
+        "wallId": "wall-03",
+        "type": "door",
+        "positionRatio": 0.21,
+        "widthMeters": 1.6,
+        "heightMeters": 2.4,
+        "sillHeightMeters": 0
+      },
+      {
+        "id": "door-storage",
+        "wallId": "wall-05",
+        "type": "door",
+        "positionRatio": 0.275,
+        "widthMeters": 1,
+        "heightMeters": 2.1,
+        "sillHeightMeters": 0
+      },
+      {
+        "id": "door-office",
+        "wallId": "wall-05",
+        "type": "door",
+        "positionRatio": 0.735,
+        "widthMeters": 1,
+        "heightMeters": 2.1,
+        "sillHeightMeters": 0
+      },
+      {
+        "id": "window-hall",
+        "wallId": "wall-01",
+        "type": "window",
+        "positionRatio": 0.21,
+        "widthMeters": 1.6,
+        "heightMeters": 1.5,
+        "sillHeightMeters": 0.9
+      },
+      {
+        "id": "window-storage",
+        "wallId": "wall-01",
+        "type": "window",
+        "positionRatio": 0.71,
+        "widthMeters": 1.6,
+        "heightMeters": 1.5,
+        "sillHeightMeters": 0.9
+      }
+    ],
+    "objects": [
+      {
+        "id": "hall-shelf-01",
+        "kind": "shelf",
+        "position": { "x": 0.55, "y": 1.25 },
+        "rotationRadians": 1.57079632679,
+        "widthMeters": 1.2,
+        "depthMeters": 0.45,
+        "heightMeters": 2
+      },
+      {
+        "id": "hall-shelf-02",
+        "kind": "shelf",
+        "position": { "x": 0.55, "y": 2.65 },
+        "rotationRadians": 1.57079632679,
+        "widthMeters": 1.2,
+        "depthMeters": 0.45,
+        "heightMeters": 2
+      },
+      {
+        "id": "hall-shelf-03",
+        "kind": "shelf",
+        "position": { "x": 0.55, "y": 4.05 },
+        "rotationRadians": 1.57079632679,
+        "widthMeters": 1.2,
+        "depthMeters": 0.45,
+        "heightMeters": 2
+      },
+      {
+        "id": "hall-rack-01",
+        "kind": "rack",
+        "position": { "x": 2.65, "y": 2 },
+        "rotationRadians": 0,
+        "widthMeters": 1.6,
+        "depthMeters": 1.1,
+        "heightMeters": 1.35
+      },
+      {
+        "id": "hall-rack-02",
+        "kind": "rack",
+        "position": { "x": 2.65, "y": 4.1 },
+        "rotationRadians": 0,
+        "widthMeters": 1.6,
+        "depthMeters": 1.1,
+        "heightMeters": 1.35
+      },
+      {
+        "id": "hall-showcase-01",
+        "kind": "showcase",
+        "position": { "x": 3.5, "y": 0.65 },
+        "rotationRadians": 0,
+        "widthMeters": 1.5,
+        "depthMeters": 0.6,
+        "heightMeters": 1.15
+      },
+      {
+        "id": "hall-checkout-01",
+        "kind": "checkout",
+        "position": { "x": 0.95, "y": 6.7 },
+        "rotationRadians": 1.57079632679,
+        "widthMeters": 1.8,
+        "depthMeters": 0.8,
+        "heightMeters": 1.05
+      },
+      {
+        "id": "storage-shelf-01",
+        "kind": "shelf",
+        "position": { "x": 6.2, "y": 3.45 },
+        "rotationRadians": 0,
+        "widthMeters": 1.2,
+        "depthMeters": 0.45,
+        "heightMeters": 2.4
+      },
+      {
+        "id": "storage-shelf-02",
+        "kind": "shelf",
+        "position": { "x": 7.7, "y": 3.45 },
+        "rotationRadians": 0,
+        "widthMeters": 1.2,
+        "depthMeters": 0.45,
+        "heightMeters": 2.4
+      },
+      {
+        "id": "storage-shelf-03",
+        "kind": "shelf",
+        "position": { "x": 9.2, "y": 3.45 },
+        "rotationRadians": 0,
+        "widthMeters": 1.2,
+        "depthMeters": 0.45,
+        "heightMeters": 2.4
+      },
+      {
+        "id": "storage-shelf-04",
+        "kind": "shelf",
+        "position": { "x": 10.7, "y": 3.45 },
+        "rotationRadians": 0,
+        "widthMeters": 1.2,
+        "depthMeters": 0.45,
+        "heightMeters": 2.4
+      },
+      {
+        "id": "storage-shelf-05",
+        "kind": "shelf",
+        "position": { "x": 11.55, "y": 1 },
+        "rotationRadians": 1.57079632679,
+        "widthMeters": 1.2,
+        "depthMeters": 0.45,
+        "heightMeters": 2.4
+      },
+      {
+        "id": "storage-shelf-06",
+        "kind": "shelf",
+        "position": { "x": 11.55, "y": 2.45 },
+        "rotationRadians": 1.57079632679,
+        "widthMeters": 1.2,
+        "depthMeters": 0.45,
+        "heightMeters": 2.4
+      },
+      {
+        "id": "office-table-01",
+        "kind": "table",
+        "position": { "x": 10.4, "y": 4.9 },
+        "rotationRadians": 0,
+        "widthMeters": 1.4,
+        "depthMeters": 0.8,
+        "heightMeters": 0.75
+      },
+      {
+        "id": "office-chair-01",
+        "kind": "chair",
+        "position": { "x": 10.4, "y": 5.7 },
+        "rotationRadians": 3.14159265359,
+        "widthMeters": 0.5,
+        "depthMeters": 0.5,
+        "heightMeters": 0.85
+      },
+      {
+        "id": "office-sofa-01",
+        "kind": "sofa",
+        "position": { "x": 10.3, "y": 7.3 },
+        "rotationRadians": 3.14159265359,
+        "widthMeters": 2.1,
+        "depthMeters": 0.9,
+        "heightMeters": 0.82
+      },
+      {
+        "id": "office-table-02",
+        "kind": "table",
+        "position": { "x": 7.6, "y": 6.6 },
+        "rotationRadians": 0,
+        "widthMeters": 1.4,
+        "depthMeters": 0.8,
+        "heightMeters": 0.75
+      },
+      {
+        "id": "office-chair-02",
+        "kind": "chair",
+        "position": { "x": 7.2, "y": 5.85 },
+        "rotationRadians": 0,
+        "widthMeters": 0.5,
+        "depthMeters": 0.5,
+        "heightMeters": 0.85
+      },
+      {
+        "id": "office-chair-03",
+        "kind": "chair",
+        "position": { "x": 8, "y": 5.85 },
+        "rotationRadians": 0,
+        "widthMeters": 0.5,
+        "depthMeters": 0.5,
+        "heightMeters": 0.85
+      },
+      {
+        "id": "office-chair-04",
+        "kind": "chair",
+        "position": { "x": 7.2, "y": 7.35 },
+        "rotationRadians": 3.14159265359,
+        "widthMeters": 0.5,
+        "depthMeters": 0.5,
+        "heightMeters": 0.85
+      },
+      {
+        "id": "office-chair-05",
+        "kind": "chair",
+        "position": { "x": 8, "y": 7.35 },
+        "rotationRadians": 3.14159265359,
+        "widthMeters": 0.5,
+        "depthMeters": 0.5,
+        "heightMeters": 0.85
+      },
+      {
+        "id": "office-bench-01",
+        "kind": "bench",
+        "position": { "x": 6.5, "y": 4.5 },
+        "rotationRadians": 0,
+        "widthMeters": 1.6,
+        "depthMeters": 0.5,
+        "heightMeters": 0.45
+      }
+    ]
+  }
+}
