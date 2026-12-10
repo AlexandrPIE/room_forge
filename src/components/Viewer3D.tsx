@@ -11,10 +11,17 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  BrickWall,
   Camera,
   Check,
   Compass,
+  CornerUpLeft,
+  CornerUpRight,
   Eye,
+  Footprints,
+  LogOut,
   PackagePlus,
   RotateCcw,
   RotateCw,
@@ -50,10 +57,30 @@ import {
 } from '../three/sceneBuilder';
 import {
   computeWheelPanDelta,
+  floor2DToWorld3D,
   resolveMetersPerUnit,
   snapWorld3DPoint,
   world3DToFloor2D,
 } from '../three/sceneCoords';
+import {
+  WALK_EYE_HEIGHT_METERS,
+  WALK_KEY_CODES,
+  WALK_MAX_PITCH_RAD,
+  buildWalkObstacles,
+  computeWalkMinimapTransform,
+  isWalkInputActive,
+  minimapToWorld,
+  moveWithCollisions,
+  resolveWalkCollisions,
+  stepWalk,
+  walkBoxCorners,
+  walkDirection,
+  walkInputFromKeys,
+  worldToMinimap,
+  yawFromDirection,
+  type WalkBox,
+  type WalkPose,
+} from '../three/walkNavigation';
 
 export interface Viewer3DHandle {
   exportPngDataUrl: () => string | null;
@@ -84,6 +111,46 @@ interface Viewer3DProps {
 }
 
 type CameraPreset = 'overview' | 'top' | 'inside';
+
+/** Вертикальный угол обзора орбитальной камеры и камеры режима «Прогулка» */
+const ORBIT_FOV_DEG = 46;
+const WALK_FOV_DEG = 70;
+/** Чувствительность осмотра мышью в «Прогулке», рад/px */
+const WALK_LOOK_RAD_PER_PX = 0.0045;
+/** Шаг от прокрутки колесом/тачпадом в «Прогулке», м/px */
+const WALK_WHEEL_METERS_PER_PX = 0.004;
+/** Короткое нажатие клавиши или кнопки-стрелки длится не меньше этого времени (заметный шаг), мс */
+const WALK_MIN_KEY_HOLD_MS = 130;
+/** Размер мини-карты «Прогулки», CSS px */
+const WALK_MINIMAP_SIZE_PX = 148;
+
+/** Состояние режима «Прогулка»: живёт только в просмотрщике, в проект не сохраняется */
+interface WalkRuntime {
+  active: boolean;
+  pose: WalkPose;
+  /** Зажатые клавиши движения (физические коды) и кнопки-стрелки панели */
+  keys: Set<string>;
+  /** Момент нажатия и отложенное отпускание — для минимальной длительности шага */
+  keyDownAt: Map<string, number>;
+  releaseTimers: Map<string, number>;
+  collide: boolean;
+  lastTs: number;
+  /** Орбитальная камера до входа в прогулку — возвращается при выходе */
+  savedPosition: THREE.Vector3 | null;
+  savedTarget: THREE.Vector3 | null;
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el || typeof el.tagName !== 'string') return false;
+  return (
+    el.tagName === 'INPUT' ||
+    el.tagName === 'TEXTAREA' ||
+    el.tagName === 'SELECT' ||
+    el.isContentEditable ||
+    Boolean(el.closest?.('[role="dialog"]'))
+  );
+}
 
 // Предварительно выделенные математические объекты (исключаем GC при pointer/wheel событиях)
 const _raycaster = new THREE.Raycaster();
@@ -151,6 +218,8 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
     const [webglError, setWebglError] = useState<string | null>(null);
     const [activePreset, setActivePreset] = useState<CameraPreset>('overview');
     const [placementRotation, setPlacementRotation] = useState<number>(0);
+    const [walkMode, setWalkMode] = useState<boolean>(false);
+    const [walkCollide, setWalkCollide] = useState<boolean>(true);
 
     const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
     const sceneRef = useRef<THREE.Scene | null>(null);
@@ -178,6 +247,22 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
     const userInteractedRef = useRef<boolean>(false);
     const activePresetRef = useRef<CameraPreset>('overview');
     const placementRotationRef = useRef<number>(0);
+
+    // Режим «Прогулка» (вид от первого лица)
+    const walkRef = useRef<WalkRuntime>({
+      active: false,
+      pose: { x: 0, z: 0, yaw: 0, pitch: 0 },
+      keys: new Set<string>(),
+      keyDownAt: new Map<string, number>(),
+      releaseTimers: new Map<string, number>(),
+      collide: true,
+      lastTs: 0,
+      savedPosition: null,
+      savedTarget: null,
+    });
+    const walkBoxesRef = useRef<WalkBox[]>([]);
+    const sceneScaleRef = useRef<number>(1);
+    const minimapRef = useRef<HTMLCanvasElement>(null);
 
     // Актуальные пропсы в ref, чтобы DOM-слушатели внутри mount-эффекта не пересоздавали WebGL
     const latestPropsRef = useRef({
@@ -209,10 +294,207 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
 
     const isPlacingIn3D = tool === 'object' && !recognitionLocked;
 
+    /** Ставит камеру в положение наблюдателя «Прогулки» (высота глаз, поворот и наклон взгляда) */
+    const applyWalkCamera = useCallback(() => {
+      const camera = cameraRef.current;
+      if (!camera) return;
+      const { pose } = walkRef.current;
+      camera.rotation.order = 'YXZ';
+      camera.position.set(pose.x, WALK_EYE_HEIGHT_METERS, pose.z);
+      camera.rotation.set(pose.pitch, pose.yaw, 0);
+    }, []);
+
+    /** Мини-карта «Прогулки»: стены, предметы, положение и направление взгляда наблюдателя */
+    const drawWalkMinimap = useCallback(() => {
+      const canvas = minimapRef.current;
+      if (!canvas) return;
+      const size = WALK_MINIMAP_SIZE_PX;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const px = Math.round(size * dpr);
+      if (canvas.width !== px || canvas.height !== px) {
+        canvas.width = px;
+        canvas.height = px;
+      }
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = '#F8FAFC';
+      ctx.fillRect(0, 0, size, size);
+
+      const t = computeWalkMinimapTransform(boundsRef.current, size, 10);
+      const drawBoxes = (kind: WalkBox['kind'], fill: string) => {
+        ctx.fillStyle = fill;
+        ctx.strokeStyle = fill;
+        ctx.lineWidth = 1;
+        for (const box of walkBoxesRef.current) {
+          if (box.kind !== kind) continue;
+          const corners = walkBoxCorners(box);
+          ctx.beginPath();
+          corners.forEach((c, i) => {
+            const p = worldToMinimap(t, c.x, c.z);
+            if (i === 0) ctx.moveTo(p.px, p.py);
+            else ctx.lineTo(p.px, p.py);
+          });
+          ctx.closePath();
+          ctx.fill();
+          // Обводка, чтобы тонкие стены большого плана не исчезали
+          ctx.stroke();
+        }
+      };
+      drawBoxes('object', '#CBD5E1');
+      drawBoxes('wall', '#334155');
+
+      const { pose } = walkRef.current;
+      const me = worldToMinimap(t, pose.x, pose.z);
+      const cx = Math.max(5, Math.min(size - 5, me.px));
+      const cy = Math.max(5, Math.min(size - 5, me.py));
+      const dir = walkDirection(pose.yaw);
+      const heading = Math.atan2(dir.z, dir.x);
+      ctx.fillStyle = 'rgba(37, 99, 235, 0.26)';
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.arc(cx, cy, 26, heading - 0.55, heading + 0.55);
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = '#2563EB';
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }, []);
+
+    const clearWalkKeys = useCallback(() => {
+      const walk = walkRef.current;
+      for (const timer of walk.releaseTimers.values()) window.clearTimeout(timer);
+      walk.releaseTimers.clear();
+      walk.keyDownAt.clear();
+      walk.keys.clear();
+      walk.lastTs = 0;
+    }, []);
+
+    /** Выход из «Прогулки»: орбитальная камера снова активна, при restoreView — на прежнем месте */
+    const exitWalk = useCallback((restoreView: boolean) => {
+      const walk = walkRef.current;
+      if (!walk.active) return;
+      walk.active = false;
+      clearWalkKeys();
+      const camera = cameraRef.current;
+      const controls = controlsRef.current;
+      if (camera && controls) {
+        camera.fov = ORBIT_FOV_DEG;
+        camera.updateProjectionMatrix();
+        controls.enabled = true;
+        if (restoreView && walk.savedPosition && walk.savedTarget) {
+          camera.position.copy(walk.savedPosition);
+          controls.target.copy(walk.savedTarget);
+        }
+        controls.update();
+      }
+      walk.savedPosition = null;
+      walk.savedTarget = null;
+      setWalkMode(false);
+      requestRenderRef.current();
+    }, [clearWalkKeys]);
+
+    /** Вход в «Прогулку»: наблюдатель встаёт на пол в точке, на которую смотрит камера */
+    const enterWalk = useCallback(() => {
+      const camera = cameraRef.current;
+      const controls = controlsRef.current;
+      const walk = walkRef.current;
+      if (!camera || !controls || walk.active) return;
+
+      walk.savedPosition = camera.position.clone();
+      walk.savedTarget = controls.target.clone();
+
+      camera.updateMatrixWorld();
+      camera.getWorldDirection(_forward);
+      _forward.y = 0;
+      if (_forward.lengthSq() < 1e-4) {
+        // Вид строго сверху: «вперёд» — это верх экрана
+        _forward.setFromMatrixColumn(camera.matrixWorld, 1);
+        _forward.y = 0;
+      }
+      const yaw = _forward.lengthSq() < 1e-6 ? 0 : yawFromDirection(_forward.x, _forward.z);
+
+      // Камера уже на уровне глаз (пресет «Внутри») — остаёмся на её месте
+      const fromEyeLevel = camera.position.y <= 2.5;
+      const startX = fromEyeLevel ? camera.position.x : controls.target.x;
+      const startZ = fromEyeLevel ? camera.position.z : controls.target.z;
+      const start = walk.collide
+        ? resolveWalkCollisions(startX, startZ, walkBoxesRef.current)
+        : { x: startX, z: startZ };
+
+      walk.pose = { x: start.x, z: start.z, yaw, pitch: 0 };
+      clearWalkKeys();
+      walk.active = true;
+      controls.enabled = false;
+      camera.fov = WALK_FOV_DEG;
+      camera.updateProjectionMatrix();
+      userInteractedRef.current = true;
+      applyWalkCamera();
+      setWalkMode(true);
+      requestRenderRef.current();
+    }, [applyWalkCamera, clearWalkKeys]);
+
+    /** Мгновенный переход наблюдателя в точку пола (двойной клик в 3D, клик по мини-карте) */
+    const teleportWalker = useCallback((x: number, z: number) => {
+      const walk = walkRef.current;
+      if (!walk.active) return;
+      const p = walk.collide ? resolveWalkCollisions(x, z, walkBoxesRef.current) : { x, z };
+      walk.pose = { ...walk.pose, x: p.x, z: p.z };
+      requestRenderRef.current();
+    }, []);
+
+    /** Нажатие клавиши движения или кнопки-стрелки на панели: движение, пока она удерживается */
+    const pressWalkKey = useCallback((code: string) => {
+      const walk = walkRef.current;
+      if (!walk.active) return;
+      const pending = walk.releaseTimers.get(code);
+      if (pending !== undefined) {
+        window.clearTimeout(pending);
+        walk.releaseTimers.delete(code);
+      }
+      if (walk.keys.has(code)) return;
+      // Движение начинается с нуля: время простоя не превращается в рывок первого кадра
+      if (!isWalkInputActive(walkInputFromKeys(walk.keys))) walk.lastTs = 0;
+      walk.keys.add(code);
+      walk.keyDownAt.set(code, performance.now());
+      requestRenderRef.current();
+    }, []);
+
+    /** Отпускание: короткое нажатие дотягивается до WALK_MIN_KEY_HOLD_MS, чтобы шаг был заметен */
+    const releaseWalkKey = useCallback((code: string) => {
+      const walk = walkRef.current;
+      if (!walk.keys.has(code) || walk.releaseTimers.has(code)) return;
+      const held = performance.now() - (walk.keyDownAt.get(code) ?? 0);
+      const finish = () => {
+        walk.releaseTimers.delete(code);
+        walk.keyDownAt.delete(code);
+        walk.keys.delete(code);
+      };
+      if (held >= WALK_MIN_KEY_HOLD_MS) finish();
+      else walk.releaseTimers.set(code, window.setTimeout(finish, WALK_MIN_KEY_HOLD_MS - held));
+    }, []);
+
+    const toggleWalkCollide = useCallback(() => {
+      const walk = walkRef.current;
+      walk.collide = !walk.collide;
+      setWalkCollide(walk.collide);
+      if (walk.active && walk.collide) {
+        const p = resolveWalkCollisions(walk.pose.x, walk.pose.z, walkBoxesRef.current);
+        walk.pose = { ...walk.pose, x: p.x, z: p.z };
+      }
+      requestRenderRef.current();
+    }, []);
+
     const applyCameraPreset = useCallback((preset: CameraPreset) => {
       const camera = cameraRef.current;
       const controls = controlsRef.current;
       if (!camera || !controls) return;
+      // Пресет орбитальной камеры завершает «Прогулку» (например, после замены всего плана)
+      exitWalk(false);
       const b = boundsRef.current;
       const span = Math.max(b.width, b.depth, 6);
       // Компенсация горизонтального FOV на узких вертикальных панелях (например, в режиме 2D + 3D)
@@ -237,7 +519,7 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
       activePresetRef.current = preset;
       setActivePreset(preset);
       requestRenderRef.current();
-    }, []);
+    }, [exitWalk]);
 
     const zoomCameraBy = useCallback((distanceFactor: number) => {
       const camera = cameraRef.current;
@@ -342,7 +624,7 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
       rimLight.position.set(-14, 10, -16);
       scene.add(rimLight);
 
-      const camera = new THREE.PerspectiveCamera(46, lastW / lastH, 0.1, 240);
+      const camera = new THREE.PerspectiveCamera(ORBIT_FOV_DEG, lastW / lastH, 0.1, 240);
       camera.position.set(11, 10, 12);
 
       const controls = new OrbitControls(camera, renderer.domElement);
@@ -428,6 +710,33 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
         host.dataset.cameraDist = dist.toFixed(2);
         host.dataset.targetX = controls.target.x.toFixed(2);
         host.dataset.targetZ = controls.target.z.toFixed(2);
+        const walk = walkRef.current;
+        if (walk.active) {
+          host.dataset.walk = '1';
+          host.dataset.walkX = walk.pose.x.toFixed(3);
+          host.dataset.walkZ = walk.pose.z.toFixed(3);
+          host.dataset.walkYaw = walk.pose.yaw.toFixed(3);
+        } else if (host.dataset.walk) {
+          delete host.dataset.walk;
+          delete host.dataset.walkX;
+          delete host.dataset.walkZ;
+          delete host.dataset.walkYaw;
+        }
+      }
+
+      /** Кадр «Прогулки»: шаг по зажатым клавишам, затем камера и мини-карта */
+      function advanceWalk(now: number) {
+        const walk = walkRef.current;
+        const input = walkInputFromKeys(walk.keys);
+        if (isWalkInputActive(input)) {
+          const dt = walk.lastTs > 0 ? Math.min(0.25, (now - walk.lastTs) / 1000) : 1 / 60;
+          walk.lastTs = now;
+          walk.pose = stepWalk(walk.pose, input, dt, walk.collide ? walkBoxesRef.current : null);
+        } else {
+          walk.lastTs = 0;
+        }
+        applyWalkCamera();
+        drawWalkMinimap();
       }
 
       function requestRender() {
@@ -440,12 +749,19 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
         rafId = requestAnimationFrame(() => {
           if (disposed) return;
           renderDirty = false;
-          controls.update();
+          const walk = walkRef.current;
+          // В «Прогулке» камерой управляет наблюдатель, OrbitControls её не трогает
+          if (walk.active) advanceWalk(performance.now());
+          else controls.update();
           syncCameraDataAttrs();
           renderer.render(scene, camera);
           const done = () => {
             renderBusy = false;
-            if (renderDirty && !disposed) requestRender();
+            if (disposed) return;
+            // Следующий кадр — только пока есть что рисовать: изменилась сцена или идёт движение
+            // (постоянного цикла нет: отпустили клавиши — рендер останавливается)
+            const walking = walk.active && isWalkInputActive(walkInputFromKeys(walk.keys));
+            if (renderDirty || walking) requestRender();
           };
           if (isSoftwareGl) afterDraw(done);
           else done();
@@ -466,6 +782,23 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
         e.preventDefault();
         const delta = computeWheelPanDelta(e);
         if (!delta) return;
+        const walk = walkRef.current;
+        if (walk.active) {
+          // В «Прогулке» прокрутка — шаг вперёд/назад и в стороны
+          const dir = walkDirection(walk.pose.yaw);
+          const fwd = -delta.dy * WALK_WHEEL_METERS_PER_PX;
+          const side = delta.dx * WALK_WHEEL_METERS_PER_PX;
+          const moved = moveWithCollisions(
+            walk.pose.x,
+            walk.pose.z,
+            dir.x * fwd + Math.cos(walk.pose.yaw) * side,
+            dir.z * fwd - Math.sin(walk.pose.yaw) * side,
+            walk.collide ? walkBoxesRef.current : null,
+          );
+          walk.pose = { ...walk.pose, x: moved.x, z: moved.z };
+          requestRender();
+          return;
+        }
         userInteractedRef.current = true;
         const dist = camera.position.distanceTo(controls.target);
         const h = Math.max(100, renderer.domElement.clientHeight);
@@ -549,11 +882,29 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
         moved: boolean;
       } | null = null;
       let lastHoverMoveTs = 0;
+      // Осмотр мышью в «Прогулке»: протяжка поворачивает взгляд
+      let lookDrag: { x: number; y: number; pointerId: number } | null = null;
+
+      const endLookDrag = () => {
+        if (!lookDrag) return;
+        try {
+          renderer.domElement.releasePointerCapture(lookDrag.pointerId);
+        } catch {
+          // захват мог быть уже снят браузером
+        }
+        lookDrag = null;
+      };
 
       const onPointerDown = (e: PointerEvent) => {
         if (e.button !== 0) return;
         pointerDownPos = { x: e.clientX, y: e.clientY, button: e.button };
         const props = latestPropsRef.current;
+        const walkActive = walkRef.current.active;
+        if (walkActive) {
+          // Клик по сцене возвращает клавиатуру прогулке, если фокус остался в поле ввода
+          const focused = document.activeElement;
+          if (focused instanceof HTMLElement && isTypingTarget(focused)) focused.blur();
+        }
 
         // Если в режиме «Выбор» нажали на уже выделенный предмет мебели — перетаскиваем его по полу в 3D
         if (
@@ -581,6 +932,15 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
             }
           }
         }
+
+        if (walkActive && !draggingObj) {
+          lookDrag = { x: e.clientX, y: e.clientY, pointerId: e.pointerId };
+          try {
+            renderer.domElement.setPointerCapture(e.pointerId);
+          } catch {
+            // без захвата осмотр работает, пока курсор над холстом
+          }
+        }
       };
 
       const onPointerMove = (e: PointerEvent) => {
@@ -599,6 +959,30 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
             requestRender();
           }
           return;
+        }
+
+        if (lookDrag) {
+          const walk = walkRef.current;
+          if (!walk.active) {
+            endLookDrag();
+          } else {
+            // Как в панорамах карт: сцена «тянется» за курсором
+            const dx = e.clientX - lookDrag.x;
+            const dy = e.clientY - lookDrag.y;
+            lookDrag.x = e.clientX;
+            lookDrag.y = e.clientY;
+            walk.pose = {
+              ...walk.pose,
+              yaw: walk.pose.yaw + dx * WALK_LOOK_RAD_PER_PX,
+              pitch: THREE.MathUtils.clamp(
+                walk.pose.pitch + dy * WALK_LOOK_RAD_PER_PX,
+                -WALK_MAX_PITCH_RAD,
+                WALK_MAX_PITCH_RAD,
+              ),
+            };
+            requestRender();
+            return;
+          }
         }
 
         // Предпросмотр размещаемой мебели/оборудования в 3D
@@ -623,11 +1007,12 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
 
       const onPointerUp = (e: PointerEvent) => {
         const props = latestPropsRef.current;
+        endLookDrag();
 
         if (draggingObj) {
           const finished = draggingObj;
           draggingObj = null;
-          controls.enabled = true;
+          controls.enabled = !walkRef.current.active;
           renderer.domElement.style.cursor = '';
           if (finished.moved) {
             const mPerUnit = resolveMetersPerUnit(props.floor.calibration);
@@ -697,6 +1082,21 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
         }
       };
 
+      // Двойной клик по видимому участку пола в «Прогулке» — перейти в эту точку
+      const onDblClick = (e: MouseEvent) => {
+        if (!walkRef.current.active || latestPropsRef.current.tool === 'object') return;
+        const hit = raycastFloorPlane(e.clientX, e.clientY);
+        if (!hit) return;
+        const floorDist = _raycaster.ray.origin.distanceTo(hit);
+        const blockers = _raycaster.intersectObjects(
+          [...wallGroupsRef.current, ...furnitureGroupsRef.current],
+          true,
+        );
+        // Точка закрыта стеной или предметом — это клик по ним, а не по полу
+        if (blockers.length > 0 && blockers[0].distance < floorDist) return;
+        teleportWalker(hit.x, hit.z);
+      };
+
       const onContextLost = (e: Event) => {
         e.preventDefault();
         setWebglError('Контекст WebGL был потерян. Попробуйте обновить вкладку.');
@@ -712,6 +1112,8 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
       domEl.addEventListener('pointermove', onPointerMove);
       domEl.addEventListener('pointerup', onPointerUp);
       domEl.addEventListener('pointerleave', onPointerLeave);
+      domEl.addEventListener('pointercancel', endLookDrag);
+      domEl.addEventListener('dblclick', onDblClick);
       domEl.addEventListener('webglcontextlost', onContextLost);
       domEl.addEventListener('webglcontextrestored', onContextRestored);
 
@@ -727,7 +1129,11 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
           camera.updateProjectionMatrix();
           // Передаём updateStyle=false, чтобы не перезаписывать CSS 100% и не вызывать цикл resize
           renderer.setSize(w, h, false);
-          if (!userInteractedRef.current && Math.abs(camera.aspect - prevAspect) > 0.08) {
+          if (
+            !walkRef.current.active &&
+            !userInteractedRef.current &&
+            Math.abs(camera.aspect - prevAspect) > 0.08
+          ) {
             applyCameraPreset(activePresetRef.current);
           } else {
             requestRender();
@@ -749,6 +1155,8 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
         domEl.removeEventListener('pointermove', onPointerMove);
         domEl.removeEventListener('pointerup', onPointerUp);
         domEl.removeEventListener('pointerleave', onPointerLeave);
+        domEl.removeEventListener('pointercancel', endLookDrag);
+        domEl.removeEventListener('dblclick', onDblClick);
         domEl.removeEventListener('webglcontextlost', onContextLost);
         domEl.removeEventListener('webglcontextrestored', onContextRestored);
         if (ghostGroupRef.current) {
@@ -778,8 +1186,60 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
         controlsRef.current = null;
         initializedCameraRef.current = false;
         userInteractedRef.current = false;
+        // Новая сцена начинается с орбитальной камеры: прогулка не переживает пересоздание WebGL
+        walkRef.current.active = false;
+        clearWalkKeys();
+        setWalkMode(false);
       };
-    }, [applyCameraPreset]);
+    }, [applyCameraPreset, applyWalkCamera, clearWalkKeys, drawWalkMinimap, teleportWalker]);
+
+    // Клавиатура «Прогулки»: стрелки и WASD — движение, Shift — быстрее, Esc — выход.
+    // Слушатель на фазе перехвата: W и D не должны переключать инструменты «Стена» и «Дверь».
+    // Он подключён всегда и проверяет walk.active, поэтому работает с первого же нажатия после входа
+    useEffect(() => {
+      const walk = walkRef.current;
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (!walk.active) return;
+        if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') {
+          walk.keys.add(e.code);
+          return;
+        }
+        if (isTypingTarget(e.target) || e.ctrlKey || e.metaKey || e.altKey) return;
+        if (e.key === 'Escape') {
+          const props = latestPropsRef.current;
+          // Сначала Esc завершает размещение предмета, следующим нажатием — прогулку
+          if (props.tool === 'object' && !props.recognitionLocked) return;
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          exitWalk(true);
+          return;
+        }
+        if (!WALK_KEY_CODES.has(e.code)) return;
+        e.preventDefault();
+        // Клавиша не доходит до горячих клавиш приложения (W — «Стена», D — «Дверь»)
+        e.stopImmediatePropagation();
+        pressWalkKey(e.code);
+      };
+      const onKeyUp = (e: KeyboardEvent) => {
+        if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') walk.keys.delete(e.code);
+        else if (WALK_KEY_CODES.has(e.code)) releaseWalkKey(e.code);
+      };
+      const onBlur = () => clearWalkKeys();
+      window.addEventListener('keydown', onKeyDown, true);
+      window.addEventListener('keyup', onKeyUp, true);
+      window.addEventListener('blur', onBlur);
+      return () => {
+        window.removeEventListener('keydown', onKeyDown, true);
+        window.removeEventListener('keyup', onKeyUp, true);
+        window.removeEventListener('blur', onBlur);
+        clearWalkKeys();
+      };
+    }, [exitWalk, pressWalkKey, releaseWalkKey, clearWalkKeys]);
+
+    // Мини-карта появляется в разметке после входа в «Прогулку» — рисуем её сразу
+    useEffect(() => {
+      if (walkMode) drawWalkMinimap();
+    }, [walkMode, drawWalkMinimap]);
 
     // Синхронизация режима левой кнопки OrbitControls с кнопкой «Перемещение»
     useEffect(() => {
@@ -884,6 +1344,12 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
         floorGroupRef.current = null;
       }
 
+      // Положение наблюдателя «Прогулки» на плане (до пересборки: центр сцены может сместиться)
+      const walk = walkRef.current;
+      const walkAnchor2D = walk.active
+        ? world3DToFloor2D(walk.pose.x, walk.pose.z, boundsRef.current, sceneScaleRef.current)
+        : null;
+
       const { group, bounds, furnitureGroups, wallGroups } = buildFloorSceneGroup(
         floor,
         rooms,
@@ -897,6 +1363,16 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
       furnitureGroupsRef.current = furnitureGroups;
       wallGroupsRef.current = wallGroups;
       boundsRef.current = bounds;
+
+      // Препятствия прогулки строятся из того же floor, что и сцена
+      const mPerUnit = resolveMetersPerUnit(floor.calibration);
+      walkBoxesRef.current = buildWalkObstacles(floor, bounds, mPerUnit);
+      sceneScaleRef.current = mPerUnit;
+      if (walkAnchor2D) {
+        const w = floor2DToWorld3D(walkAnchor2D, bounds, mPerUnit);
+        const p = walk.collide ? resolveWalkCollisions(w.x, w.z, walkBoxesRef.current) : w;
+        walk.pose = { ...walk.pose, x: p.x, z: p.z };
+      }
 
       if (!initializedCameraRef.current) {
         initializedCameraRef.current = true;
@@ -924,7 +1400,8 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
           // Скрываем ghost-предпросмотр на момент экспорта PNG
           const prevGhostVis = ghostGroupRef.current?.visible ?? false;
           if (ghostGroupRef.current) ghostGroupRef.current.visible = false;
-          controls.update();
+          if (walkRef.current.active) applyWalkCamera();
+          else controls.update();
           renderer.render(scene, camera);
           const url = renderer.domElement.toDataURL('image/png');
           if (ghostGroupRef.current) ghostGroupRef.current.visible = prevGhostVis;
@@ -934,7 +1411,7 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
           applyCameraPreset('overview');
         },
       }),
-      [applyCameraPreset],
+      [applyCameraPreset, applyWalkCamera],
     );
 
     const activeCatalogSpec = getCatalogItem(activeCatalogKind);
@@ -944,7 +1421,7 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
       <div
         ref={containerRef}
         className={`@container relative flex-1 h-full w-full overflow-hidden bg-[#273549] ${
-          isPlacingIn3D ? 'cursor-crosshair' : tool === 'pan' ? 'cursor-grab' : ''
+          isPlacingIn3D ? 'cursor-crosshair' : tool === 'pan' || walkMode ? 'cursor-grab' : ''
         }`}
         data-testid="viewer-3d-container"
       >
@@ -966,7 +1443,7 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
         )}
 
         {/* Верхняя стек-панель уведомлений 3D (без наложений и без backdrop-blur поверх WebGL) */}
-        {!webglError && (!floor.calibration || isPlacingIn3D) && (
+        {!webglError && (!floor.calibration || isPlacingIn3D || walkMode) && (
           <div className="absolute top-3 left-1/2 -translate-x-1/2 z-10 flex flex-col items-center gap-2 max-w-[94%] pointer-events-none">
             {!floor.calibration && (
               <div className="pointer-events-auto bg-white border border-[#FCD34D] rounded-lg px-4 py-2 shadow-sm flex items-center gap-3">
@@ -981,6 +1458,19 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
                 >
                   Откалибровать
                 </button>
+              </div>
+            )}
+
+            {walkMode && (
+              <div
+                data-testid="walk-hud"
+                className="pointer-events-auto bg-white border border-[#93C5FD] rounded-lg px-3.5 py-2 shadow-sm flex items-center gap-2.5 text-xs text-[#0F172A]"
+              >
+                <Footprints className="w-4 h-4 text-[#2563EB] shrink-0" />
+                <span>
+                  <strong>Прогулка.</strong> Стрелки или WASD — идти, Shift — быстрее, мышь —
+                  осмотреться, двойной клик по полу — перейти, Esc — выйти.
+                </span>
               </div>
             )}
 
@@ -1016,70 +1506,222 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
           </div>
         )}
 
+        {/* Мини-карта «Прогулки»: где стоит наблюдатель и куда смотрит; клик — перейти в точку */}
+        {!webglError && walkMode && (
+          <canvas
+            ref={minimapRef}
+            data-testid="walk-minimap"
+            role="img"
+            aria-label="Мини-карта: положение на плане. Клик переносит в выбранную точку"
+            title="Клик — перейти в эту точку плана"
+            onPointerDown={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              if (rect.width <= 0) return;
+              const k = WALK_MINIMAP_SIZE_PX / rect.width;
+              const t = computeWalkMinimapTransform(boundsRef.current, WALK_MINIMAP_SIZE_PX, 10);
+              const p = minimapToWorld(t, (e.clientX - rect.left) * k, (e.clientY - rect.top) * k);
+              teleportWalker(p.x, p.z);
+            }}
+            style={{ width: WALK_MINIMAP_SIZE_PX, height: WALK_MINIMAP_SIZE_PX }}
+            className="absolute left-3 bottom-14 z-10 hidden @[340px]:block rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] shadow-sm cursor-pointer"
+          />
+        )}
+
         {/* Компактная нижняя панель управления камерой и масштабом 3D (без backdrop-blur поверх WebGL) */}
         {!webglError && (
           <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 max-w-[calc(100%-16px)] bg-white border border-[#CBD5E1] rounded-lg shadow-sm px-1.5 py-1 flex flex-nowrap items-center justify-center gap-1 whitespace-nowrap">
-            <button
-              type="button"
-              onClick={() => applyCameraPreset('overview')}
-              aria-label="Общий вид"
-              title="Общий вид"
-              className={`px-2 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                activePreset === 'overview'
-                  ? 'bg-[#0F172A] text-white'
-                  : 'text-[#334155] hover:bg-[#F1F5F9]'
-              }`}
-            >
-              <RotateCcw className="w-3.5 h-3.5" />
-              <span className="hidden @[460px]:inline">Общий вид</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => applyCameraPreset('top')}
-              aria-label="Сверху"
-              title="Сверху"
-              className={`px-2 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                activePreset === 'top'
-                  ? 'bg-[#0F172A] text-white'
-                  : 'text-[#334155] hover:bg-[#F1F5F9]'
-              }`}
-            >
-              <Compass className="w-3.5 h-3.5" />
-              <span className="hidden @[460px]:inline">Сверху</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => applyCameraPreset('inside')}
-              aria-label="Внутри"
-              title="Внутри"
-              className={`px-2 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                activePreset === 'inside'
-                  ? 'bg-[#0F172A] text-white'
-                  : 'text-[#334155] hover:bg-[#F1F5F9]'
-              }`}
-            >
-              <Eye className="w-3.5 h-3.5" />
-              <span className="hidden @[460px]:inline">Внутри</span>
-            </button>
-            <div className="w-px h-4 bg-[#E2E8F0] mx-0.5 shrink-0" aria-hidden="true" />
-            <button
-              type="button"
-              onClick={() => zoomCameraBy(1.25)}
-              aria-label="Уменьшить масштаб 3D"
-              title="Отдалить 3D-камеру"
-              className="p-1.5 rounded-md text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] transition-colors"
-            >
-              <ZoomOut className="w-4 h-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => zoomCameraBy(0.8)}
-              aria-label="Увеличить масштаб 3D"
-              title="Приблизить 3D-камеру"
-              className="p-1.5 rounded-md text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] transition-colors"
-            >
-              <ZoomIn className="w-4 h-4" />
-            </button>
+            {/* Разные key: кнопки двух наборов не переиспользуют DOM-узлы друг друга */}
+            {walkMode ? (
+              <React.Fragment key="walk-controls">
+                <button
+                  type="button"
+                  data-testid="walk-key-ArrowLeft"
+                  aria-label="Повернуть налево"
+                  title="Повернуть налево (удерживайте)"
+                  onPointerDown={(e) => {
+                    try {
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                    } catch {
+                      // без захвата кнопка отпустится по pointerup над ней
+                    }
+                    pressWalkKey('ArrowLeft');
+                  }}
+                  onPointerUp={() => releaseWalkKey('ArrowLeft')}
+                  onPointerCancel={() => releaseWalkKey('ArrowLeft')}
+                  onLostPointerCapture={() => releaseWalkKey('ArrowLeft')}
+                  className="p-1.5 rounded-md text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] active:bg-[#DBEAFE] transition-colors touch-none select-none"
+                >
+                  <CornerUpLeft className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  data-testid="walk-key-ArrowUp"
+                  aria-label="Идти вперёд"
+                  title="Идти вперёд (удерживайте)"
+                  onPointerDown={(e) => {
+                    try {
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                    } catch {
+                      // без захвата кнопка отпустится по pointerup над ней
+                    }
+                    pressWalkKey('ArrowUp');
+                  }}
+                  onPointerUp={() => releaseWalkKey('ArrowUp')}
+                  onPointerCancel={() => releaseWalkKey('ArrowUp')}
+                  onLostPointerCapture={() => releaseWalkKey('ArrowUp')}
+                  className="p-1.5 rounded-md text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] active:bg-[#DBEAFE] transition-colors touch-none select-none"
+                >
+                  <ArrowUp className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  data-testid="walk-key-ArrowDown"
+                  aria-label="Идти назад"
+                  title="Идти назад (удерживайте)"
+                  onPointerDown={(e) => {
+                    try {
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                    } catch {
+                      // без захвата кнопка отпустится по pointerup над ней
+                    }
+                    pressWalkKey('ArrowDown');
+                  }}
+                  onPointerUp={() => releaseWalkKey('ArrowDown')}
+                  onPointerCancel={() => releaseWalkKey('ArrowDown')}
+                  onLostPointerCapture={() => releaseWalkKey('ArrowDown')}
+                  className="p-1.5 rounded-md text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] active:bg-[#DBEAFE] transition-colors touch-none select-none"
+                >
+                  <ArrowDown className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  data-testid="walk-key-ArrowRight"
+                  aria-label="Повернуть направо"
+                  title="Повернуть направо (удерживайте)"
+                  onPointerDown={(e) => {
+                    try {
+                      e.currentTarget.setPointerCapture(e.pointerId);
+                    } catch {
+                      // без захвата кнопка отпустится по pointerup над ней
+                    }
+                    pressWalkKey('ArrowRight');
+                  }}
+                  onPointerUp={() => releaseWalkKey('ArrowRight')}
+                  onPointerCancel={() => releaseWalkKey('ArrowRight')}
+                  onLostPointerCapture={() => releaseWalkKey('ArrowRight')}
+                  className="p-1.5 rounded-md text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] active:bg-[#DBEAFE] transition-colors touch-none select-none"
+                >
+                  <CornerUpRight className="w-4 h-4" />
+                </button>
+                <div className="w-px h-4 bg-[#E2E8F0] mx-0.5 shrink-0" aria-hidden="true" />
+                <button
+                  type="button"
+                  onClick={toggleWalkCollide}
+                  data-testid="walk-collision-toggle"
+                  aria-pressed={!walkCollide}
+                  aria-label="Проходить сквозь стены"
+                  title={
+                    walkCollide
+                      ? 'Стены и мебель останавливают. Нажмите, чтобы проходить сквозь них'
+                      : 'Проход сквозь стены и мебель включён. Нажмите, чтобы выключить'
+                  }
+                  className={`px-2 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                    walkCollide
+                      ? 'text-[#334155] hover:bg-[#F1F5F9]'
+                      : 'bg-[#0F172A] text-white'
+                  }`}
+                >
+                  <BrickWall className="w-3.5 h-3.5" />
+                  <span className="hidden @[460px]:inline">Сквозь стены</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => exitWalk(true)}
+                  data-testid="walk-mode-exit"
+                  aria-label="Выйти из прогулки"
+                  title="Выйти из прогулки (Esc)"
+                  className="px-2 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors bg-[#2563EB] text-white hover:bg-[#1D4ED8]"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Выйти</span>
+                </button>
+              </React.Fragment>
+            ) : (
+              <React.Fragment key="orbit-controls">
+                <button
+                  type="button"
+                  onClick={() => applyCameraPreset('overview')}
+                  aria-label="Общий вид"
+                  title="Общий вид"
+                  className={`px-2 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                    activePreset === 'overview'
+                      ? 'bg-[#0F172A] text-white'
+                      : 'text-[#334155] hover:bg-[#F1F5F9]'
+                  }`}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span className="hidden @[460px]:inline">Общий вид</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyCameraPreset('top')}
+                  aria-label="Сверху"
+                  title="Сверху"
+                  className={`px-2 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                    activePreset === 'top'
+                      ? 'bg-[#0F172A] text-white'
+                      : 'text-[#334155] hover:bg-[#F1F5F9]'
+                  }`}
+                >
+                  <Compass className="w-3.5 h-3.5" />
+                  <span className="hidden @[460px]:inline">Сверху</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyCameraPreset('inside')}
+                  aria-label="Внутри"
+                  title="Внутри"
+                  className={`px-2 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                    activePreset === 'inside'
+                      ? 'bg-[#0F172A] text-white'
+                      : 'text-[#334155] hover:bg-[#F1F5F9]'
+                  }`}
+                >
+                  <Eye className="w-3.5 h-3.5" />
+                  <span className="hidden @[460px]:inline">Внутри</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={enterWalk}
+                  data-testid="walk-mode-toggle"
+                  aria-label="Прогулка"
+                  title="Прогулка: пройтись по этажу от первого лица"
+                  className="px-2 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors text-[#334155] hover:bg-[#F1F5F9]"
+                >
+                  <Footprints className="w-3.5 h-3.5" />
+                  <span className="hidden @[460px]:inline">Прогулка</span>
+                </button>
+                <div className="w-px h-4 bg-[#E2E8F0] mx-0.5 shrink-0" aria-hidden="true" />
+                <button
+                  type="button"
+                  onClick={() => zoomCameraBy(1.25)}
+                  aria-label="Уменьшить масштаб 3D"
+                  title="Отдалить 3D-камеру"
+                  className="p-1.5 rounded-md text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] transition-colors"
+                >
+                  <ZoomOut className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => zoomCameraBy(0.8)}
+                  aria-label="Увеличить масштаб 3D"
+                  title="Приблизить 3D-камеру"
+                  className="p-1.5 rounded-md text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] transition-colors"
+                >
+                  <ZoomIn className="w-4 h-4" />
+                </button>
+              </React.Fragment>
+            )}
             <div className="w-px h-4 bg-[#E2E8F0] mx-0.5 shrink-0" aria-hidden="true" />
             <button
               type="button"
