@@ -108,3 +108,54 @@ test('RateLimiter: минутный лимит по ключу', () => {
   now = 61_000;
   assert.ok(rl.take('a'));
 });
+
+function makeWav(seconds = 0.5, rate = 16000): Uint8Array {
+  const samples = Math.round(seconds * rate);
+  const buf = new ArrayBuffer(44 + samples * 2);
+  const v = new DataView(buf);
+  const w = (o: number, s: string) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF'); v.setUint32(4, 36 + samples * 2, true); w(8, 'WAVE'); w(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  w(36, 'data'); v.setUint32(40, samples * 2, true);
+  return new Uint8Array(buf);
+}
+
+test('isSupportedAudio: 16-битный PCM WAV и Ogg — да, прочее — нет', async () => {
+  const { isSupportedAudio } = await import('./assistantApi');
+  assert.ok(isSupportedAudio(makeWav()));
+  const float = makeWav();
+  new DataView(float.buffer).setUint16(34, 32, true);
+  assert.ok(!isSupportedAudio(float));
+  assert.ok(!isSupportedAudio(new TextEncoder().encode('x'.repeat(100))));
+});
+
+test('handleTranscribeRequest: multipart с полем file на /v1/tools/asr, текст из ответа', async () => {
+  const { handleTranscribeRequest } = await import('./assistantApi');
+  const calls: { url: string; type: string | null; body: string }[] = [];
+  const impl = (async (url: string, init: RequestInit) => {
+    calls.push({
+      url,
+      type: new Headers(init.headers).get('content-type'),
+      body: new TextDecoder('latin1').decode(init.body as Uint8Array),
+    });
+    return new Response(JSON.stringify({ request_id: 'r1', text: ' Квартира девять на семь метров ', duration_ms: 1800 }), { status: 200 });
+  }) as unknown as typeof fetch;
+  const res = await handleTranscribeRequest(makeWav(), config(impl));
+  assert.deepEqual(res.body, { ok: true, text: 'Квартира девять на семь метров' });
+  assert.equal(calls[0].url, 'https://api.deepseek.com/v1/tools/asr');
+  assert.match(calls[0].type ?? '', /^multipart\/form-data; boundary=/);
+  assert.match(calls[0].body, /name="file"; filename="speech\.wav"/);
+  assert.match(calls[0].body, /RIFF/);
+});
+
+test('handleTranscribeRequest: неверный формат и пустая речь — понятные ошибки', async () => {
+  const { handleTranscribeRequest } = await import('./assistantApi');
+  const empty = (async () => new Response(JSON.stringify({ text: '' }), { status: 200 })) as unknown as typeof fetch;
+  assert.equal((await handleTranscribeRequest(new Uint8Array(10), config(empty))).status, 400);
+  const res = await handleTranscribeRequest(makeWav(), config(empty));
+  assert.ok(!res.body.ok && res.body.error.includes('не распознана'));
+  const busy = (async () => new Response('{}', { status: 503 })) as unknown as typeof fetch;
+  const r2 = await handleTranscribeRequest(makeWav(), config(busy));
+  assert.ok(!r2.body.ok && r2.body.error.includes('занят'));
+});

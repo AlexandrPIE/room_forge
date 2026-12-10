@@ -7,6 +7,8 @@ import type { PlanSpec } from './planSpec';
 
 export interface AssistantStatus {
   enabled: boolean;
+  /** Сервер распознаёт голосовые записи */
+  voice: boolean;
   model?: string;
 }
 
@@ -18,11 +20,15 @@ export type AssistantReply =
 export async function fetchAssistantStatus(signal?: AbortSignal): Promise<AssistantStatus> {
   try {
     const res = await fetch('/api/assistant/status', { signal });
-    if (!res.ok) return { enabled: false };
+    if (!res.ok) return { enabled: false, voice: false };
     const data = (await res.json()) as Partial<AssistantStatus>;
-    return { enabled: data.enabled === true, model: typeof data.model === 'string' ? data.model : undefined };
+    return {
+      enabled: data.enabled === true,
+      voice: data.voice === true,
+      model: typeof data.model === 'string' ? data.model : undefined,
+    };
   } catch {
-    return { enabled: false };
+    return { enabled: false, voice: false };
   }
 }
 
@@ -58,4 +64,27 @@ export async function requestAssistantPlan(
   if (!data.ok) throw new Error(data.error);
   if (data.kind === 'message') return { kind: 'message', text: data.text };
   return { kind: 'plan', spec: data.spec, warnings: Array.isArray(data.warnings) ? data.warnings : [] };
+}
+
+/** Голосовая запись (WAV) → текст. Распознаёт сервер; русский язык определяется автоматически. */
+export async function transcribeVoice(wav: Blob, signal?: AbortSignal): Promise<string> {
+  let res: Response;
+  try {
+    res = await fetch('/api/assistant/transcribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'audio/wav' },
+      body: wav,
+      signal,
+    });
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    throw new Error('Нет связи с сервером RoomForge: запись не отправлена. Проверьте, что сервер запущен.');
+  }
+  if (!(res.headers.get('content-type') ?? '').includes('application/json')) {
+    throw new Error(`Сервер RoomForge ответил ошибкой ${res.status}.`);
+  }
+  const data = (await res.json().catch(() => null)) as { ok: true; text: string } | { ok: false; error: string } | null;
+  if (!data) throw new Error(`Сервер ответил с ошибкой ${res.status}.`);
+  if (!data.ok) throw new Error(data.error);
+  return data.text;
 }

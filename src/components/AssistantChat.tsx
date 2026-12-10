@@ -1,9 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, LoaderCircle, MessageSquare, Mic, SendHorizontal, Sparkles, Square, X } from 'lucide-react';
-import { fetchAssistantStatus, requestAssistantPlan } from '../assistant/assistantClient';
+import { fetchAssistantStatus, requestAssistantPlan, transcribeVoice } from '../assistant/assistantClient';
 import { buildFloorFromSpec, type PlanBuildResult } from '../assistant/planBuilder';
 import { parsePlanSpec, type PlanSpec } from '../assistant/planSpec';
-import { isSpeechInputSupported, startSpeechInput, type SpeechSession } from '../assistant/speech';
+import {
+  isVoiceRecordingSupported,
+  microphoneErrorRu,
+  startVoiceRecording,
+  type VoiceRecording,
+} from '../assistant/voiceRecorder';
 import { getCatalogItem } from '../model/catalog';
 import { drawPlanSymbol } from './planSymbols';
 
@@ -165,18 +170,25 @@ export const AssistantChat: React.FC<AssistantChatProps> = ({ onApply, softwareG
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
-  const [listening, setListening] = useState(false);
+  // Голосовой ввод: запись в браузере, распознавание на сервере (русский язык)
+  const [voiceState, setVoiceState] = useState<'idle' | 'recording' | 'transcribing'>('idle');
+  const [voiceLevel, setVoiceLevel] = useState(0);
+  const [voiceSeconds, setVoiceSeconds] = useState(0);
   const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [voiceAvailable, setVoiceAvailable] = useState(false);
   const [baseSpec, setBaseSpec] = useState<PlanSpec | null>(null);
   const abortRef = useRef<AbortController | null>(null);
-  const speechRef = useRef<SpeechSession | null>(null);
+  const recordingRef = useRef<VoiceRecording | null>(null);
+  const voiceAbortRef = useRef<AbortController | null>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const speechSupported = useMemo(() => isSpeechInputSupported(), []);
 
   useEffect(() => {
     const ctrl = new AbortController();
-    fetchAssistantStatus(ctrl.signal).then((s) => setEnabled(s.enabled));
+    fetchAssistantStatus(ctrl.signal).then((s) => {
+      setEnabled(s.enabled);
+      setVoiceAvailable(s.voice && isVoiceRecordingSupported());
+    });
     return () => ctrl.abort();
   }, []);
 
@@ -191,10 +203,19 @@ export const AssistantChat: React.FC<AssistantChatProps> = ({ onApply, softwareG
   useEffect(
     () => () => {
       abortRef.current?.abort();
-      speechRef.current?.abort();
+      recordingRef.current?.cancel();
+      voiceAbortRef.current?.abort();
     },
     [],
   );
+
+  // Закрыли окно — запись прекращается и никуда не отправляется
+  useEffect(() => {
+    if (!open) {
+      recordingRef.current?.cancel();
+      voiceAbortRef.current?.abort();
+    }
+  }, [open]);
 
   const push = (m: Omit<ChatMessage, 'id'>) => setMessages((prev) => [...prev, { ...m, id: ++messageSeq }]);
 
@@ -245,27 +266,52 @@ export const AssistantChat: React.FC<AssistantChatProps> = ({ onApply, softwareG
     [busy, baseSpec],
   );
 
-  const toggleVoice = () => {
+  const sendRef = useRef(send);
+  sendRef.current = send;
+
+  const toggleVoice = async () => {
     setVoiceError(null);
-    if (listening) {
-      speechRef.current?.stop();
+    if (voiceState === 'recording') {
+      recordingRef.current?.stop();
       return;
     }
-    const session = startSpeechInput(
-      (text) => setInput(text),
-      (finalText, error) => {
-        setListening(false);
-        speechRef.current = null;
-        if (error) setVoiceError(error);
-        // Один голосовой запрос — сразу отправляем, план всё равно применяется только по кнопке
-        else if (finalText) void send(finalText);
-      },
-    );
-    if (session) {
-      speechRef.current = session;
-      setListening(true);
-    } else {
-      setVoiceError('Не удалось включить микрофон.');
+    if (voiceState !== 'idle' || busy) return;
+    let recording: VoiceRecording;
+    try {
+      recording = await startVoiceRecording({
+        onLevel: (level, seconds) => {
+          setVoiceLevel(level);
+          setVoiceSeconds(seconds);
+        },
+      });
+    } catch (err) {
+      setVoiceError(microphoneErrorRu(err));
+      return;
+    }
+    recordingRef.current = recording;
+    setVoiceSeconds(0);
+    setVoiceLevel(0);
+    setVoiceState('recording');
+    const result = await recording.finished;
+    recordingRef.current = null;
+    if (!result.wav) {
+      setVoiceState('idle');
+      if (result.reason === 'no-speech') setVoiceError('Речь не услышана. Нажмите на микрофон и говорите.');
+      return;
+    }
+    setVoiceState('transcribing');
+    const ctrl = new AbortController();
+    voiceAbortRef.current = ctrl;
+    try {
+      const text = await transcribeVoice(result.wav, ctrl.signal);
+      setVoiceState('idle');
+      // Один голосовой запрос — сразу отправляем; план всё равно применяется только по кнопке
+      void sendRef.current(text);
+    } catch (err) {
+      setVoiceState('idle');
+      if (!ctrl.signal.aborted) setVoiceError(err instanceof Error ? err.message : 'Не удалось распознать речь.');
+    } finally {
+      voiceAbortRef.current = null;
     }
   };
 
@@ -433,6 +479,30 @@ export const AssistantChat: React.FC<AssistantChatProps> = ({ onApply, softwareG
               </div>
             )}
             {voiceError && <div className="mb-1.5 px-1 text-[11px] text-[#B91C1C]">{voiceError}</div>}
+            {voiceState === 'recording' && (
+              <div className="mb-1.5 flex items-center gap-2 px-1 text-[11.5px] text-[#102033]/75" aria-live="polite">
+                <span className="relative flex w-2.5 h-2.5">
+                  <span className="absolute inset-0 rounded-full bg-[#DC2626] animate-ping opacity-60" />
+                  <span className="relative w-2.5 h-2.5 rounded-full bg-[#DC2626]" />
+                </span>
+                <span className="font-mono tabular-nums">
+                  {Math.floor(voiceSeconds / 60)}:{String(Math.floor(voiceSeconds % 60)).padStart(2, '0')}
+                </span>
+                <span className="flex-1 h-1.5 rounded-full bg-[#102033]/10 overflow-hidden">
+                  <span
+                    className="block h-full rounded-full bg-[#DC2626] transition-[width] duration-75"
+                    style={{ width: `${Math.round(Math.min(1, voiceLevel * 1.6) * 100)}%` }}
+                  />
+                </span>
+                <span className="shrink-0">Говорите — запись остановится после паузы</span>
+              </div>
+            )}
+            {voiceState === 'transcribing' && (
+              <div className="mb-1.5 flex items-center gap-2 px-1 text-[11.5px] text-[#102033]/70">
+                <LoaderCircle className="w-3.5 h-3.5 animate-spin" />
+                Распознаю речь…
+              </div>
+            )}
             <form
               className="flex items-end gap-1.5 rounded-[14px] bg-white/80 border border-[#102033]/10 p-1.5 focus-within:border-[#2563EB]/50 focus-within:ring-2 focus-within:ring-[#2563EB]/15"
               onSubmit={(e) => {
@@ -457,19 +527,28 @@ export const AssistantChat: React.FC<AssistantChatProps> = ({ onApply, softwareG
                 disabled={busy || notConfigured}
                 className="flex-1 resize-none bg-transparent px-2 py-1.5 text-[13px] leading-snug outline-none placeholder:text-[#102033]/40 max-h-28 field-sizing-content"
               />
-              {speechSupported && (
+              {(voiceAvailable || notConfigured) && (
                 <button
                   type="button"
-                  onClick={toggleVoice}
-                  disabled={busy || notConfigured}
-                  title="Голосовой ввод: речь распознаёт браузер (в Chrome — сервис Google)"
-                  aria-label={listening ? 'Остановить запись' : 'Голосовой ввод'}
-                  aria-pressed={listening}
+                  onClick={() => void toggleVoice()}
+                  disabled={busy || notConfigured || voiceState === 'transcribing'}
+                  data-testid="assistant-voice"
+                  title="Голосовой ввод на русском: говорите, запись остановится после паузы"
+                  aria-label={voiceState === 'recording' ? 'Остановить запись' : 'Голосовой ввод'}
+                  aria-pressed={voiceState === 'recording'}
                   className={`w-8 h-8 shrink-0 rounded-full flex items-center justify-center transition-colors disabled:opacity-40 ${
-                    listening ? 'bg-[#DC2626] text-white animate-pulse' : 'hover:bg-[#102033]/[0.07] text-[#102033]/70'
+                    voiceState === 'recording'
+                      ? 'bg-[#DC2626] text-white'
+                      : 'hover:bg-[#102033]/[0.07] text-[#102033]/70'
                   }`}
                 >
-                  {listening ? <Square className="w-3.5 h-3.5" /> : <Mic className="w-4 h-4" />}
+                  {voiceState === 'recording' ? (
+                    <Square className="w-3.5 h-3.5" />
+                  ) : voiceState === 'transcribing' ? (
+                    <LoaderCircle className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Mic className="w-4 h-4" />
+                  )}
                 </button>
               )}
               <button
@@ -483,7 +562,7 @@ export const AssistantChat: React.FC<AssistantChatProps> = ({ onApply, softwareG
               </button>
             </form>
             <div className="mt-1.5 px-1 text-[10.5px] leading-tight text-[#102033]/45">
-              Roomer передаёт текст запроса внешней языковой модели через сервер RoomForge. PDF-чертежи не отправляются.
+              Roomer передаёт текст запроса и голосовые записи внешней ИИ-модели через сервер RoomForge. PDF-чертежи не отправляются.
             </div>
           </div>
         </div>

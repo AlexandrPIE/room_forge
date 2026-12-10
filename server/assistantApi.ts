@@ -54,7 +54,8 @@ export function proxyAwareFetch(url: string, init: RequestInit = {}): Promise<Re
       },
     );
     req.on('error', reject);
-    req.end(typeof init.body === 'string' ? init.body : undefined);
+    const body = init.body;
+    req.end(typeof body === 'string' || body instanceof Uint8Array ? body : undefined);
   });
 }
 
@@ -294,6 +295,81 @@ export async function handleAssistantRequest(
   }
 }
 
+/** Ограничения распознавания речи DeepSeek: WAV 16 бит / Ogg Opus, до 8 МиБ и 120 с */
+export const MAX_AUDIO_BYTES = 8 * 1024 * 1024;
+
+export type TranscribeApiBody = { ok: true; text: string } | { ok: false; error: string };
+
+/** Проверка, что это 16-битный PCM WAV (RIFF/WAVE, формат 1, 16 бит) или Ogg */
+export function isSupportedAudio(buf: Uint8Array): boolean {
+  if (buf.length < 44) return false;
+  const tag = (o: number) => String.fromCharCode(buf[o], buf[o + 1], buf[o + 2], buf[o + 3]);
+  if (tag(0) === 'OggS') return true;
+  if (tag(0) !== 'RIFF' || tag(8) !== 'WAVE' || tag(12) !== 'fmt ') return false;
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  return view.getUint16(20, true) === 1 && view.getUint16(34, true) === 16;
+}
+
+/**
+ * Голосовой запрос → текст через DeepSeek Speech to Text (`POST /v1/tools/asr`).
+ * Язык определяется по записи автоматически (русский поддерживается). Аудио не сохраняется.
+ */
+export async function handleTranscribeRequest(
+  audio: Uint8Array,
+  config: AssistantConfig,
+  signal?: AbortSignal,
+): Promise<{ status: number; body: TranscribeApiBody }> {
+  if (!config.apiKey) return { status: 503, body: { ok: false, error: 'Roomer не настроен: на сервере не задан ключ API.' } };
+  if (audio.length > MAX_AUDIO_BYTES) return { status: 413, body: { ok: false, error: 'Запись слишком длинная — не больше 2 минут.' } };
+  if (!isSupportedAudio(audio)) return { status: 400, body: { ok: false, error: 'Неподдерживаемый формат записи.' } };
+
+  // multipart/form-data с полем file собираем средствами платформы
+  const form = new FormData();
+  form.append('file', new Blob([new Uint8Array(audio)], { type: 'audio/wav' }), 'speech.wav');
+  const multipart = new Request('http://localhost/', { method: 'POST', body: form });
+  const payload = new Uint8Array(await multipart.arrayBuffer());
+  const contentType = multipart.headers.get('content-type') ?? 'multipart/form-data';
+
+  const fetchImpl = config.fetchImpl ?? proxyAwareFetch;
+  const timeout = AbortSignal.timeout(Math.max(config.timeoutMs, 60_000));
+  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  let res: Response;
+  try {
+    res = await fetchImpl(`${config.baseUrl}/v1/tools/asr`, {
+      method: 'POST',
+      headers: { 'Content-Type': contentType, Authorization: `Bearer ${config.apiKey}` },
+      body: payload,
+      signal: combined,
+    });
+  } catch (err) {
+    if (signal?.aborted) return { status: 499, body: { ok: false, error: 'Запрос отменён.' } };
+    if (timeout.aborted) return { status: 504, body: { ok: false, error: 'Распознавание речи не уложилось во время. Попробуйте ещё раз.' } };
+    const e = err as { code?: string; cause?: { code?: string } };
+    const code = e.cause?.code ?? e.code ?? 'unknown';
+    console.warn(`[assistant] распознавание речи: сетевая ошибка (${code})`);
+    return { status: 502, body: { ok: false, error: `Не удалось связаться с сервисом распознавания речи (${code}).` } };
+  }
+  if (!res.ok) {
+    const messages: Record<number, string> = {
+      400: 'Сервис не принял запись. Попробуйте ещё раз.',
+      401: 'Сервис распознавания речи не принял ключ API сервера.',
+      402: 'На счёте API закончились средства.',
+      413: 'Запись слишком длинная — не больше 2 минут.',
+      429: 'Сервис распознавания речи перегружен. Подождите немного.',
+      503: 'Сервис распознавания речи занят. Повторите чуть позже.',
+      504: 'Распознавание речи не уложилось во время. Попробуйте ещё раз.',
+    };
+    return {
+      status: res.status === 429 ? 429 : 502,
+      body: { ok: false, error: messages[res.status] ?? `Сервис распознавания речи недоступен (код ${res.status}).` },
+    };
+  }
+  const data = (await res.json().catch(() => null)) as { text?: unknown } | null;
+  const text = typeof data?.text === 'string' ? data.text.trim() : '';
+  if (!text) return { status: 200, body: { ok: false, error: 'Речь не распознана. Говорите ближе к микрофону и попробуйте ещё раз.' } };
+  return { status: 200, body: { ok: true, text: text.slice(0, MAX_PROMPT_LENGTH) } };
+}
+
 /** Скользящее окно запросов по IP: минутный и суточный лимиты */
 export class RateLimiter {
   private hits = new Map<string, number[]>();
@@ -342,20 +418,20 @@ function sendJson(res: ServerResponse, status: number, body: unknown) {
   res.end(text);
 }
 
-function readBody(req: IncomingMessage): Promise<string> {
+function readBody(req: IncomingMessage, limit = MAX_BODY_BYTES): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     let size = 0;
     const chunks: Buffer[] = [];
     req.on('data', (chunk: Buffer) => {
       size += chunk.length;
-      if (size > MAX_BODY_BYTES) {
-        reject(new AssistantError(413, 'Запрос слишком большой.'));
+      if (size > limit) {
+        reject(new AssistantError(413, limit > MAX_BODY_BYTES ? 'Запись слишком длинная — не больше 2 минут.' : 'Запрос слишком большой.'));
         req.destroy();
         return;
       }
       chunks.push(chunk);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
   });
 }
@@ -369,10 +445,42 @@ export type NextFn = (err?: unknown) => void;
  */
 export function createAssistantMiddleware(config: AssistantConfig) {
   const limiter = new RateLimiter(config.ratePerMinute, config.ratePerDay);
+  const voiceLimiter = new RateLimiter(config.ratePerMinute, config.ratePerDay);
   return async (req: IncomingMessage, res: ServerResponse, next?: NextFn) => {
     const url = (req.url ?? '').split('?')[0];
     if (url === '/api/assistant/status' && req.method === 'GET') {
-      sendJson(res, 200, { enabled: Boolean(config.apiKey), model: config.model });
+      sendJson(res, 200, { enabled: Boolean(config.apiKey), voice: Boolean(config.apiKey), model: config.model });
+      return;
+    }
+    if (url === '/api/assistant/transcribe') {
+      if (req.method !== 'POST') {
+        sendJson(res, 405, { ok: false, error: 'Метод не поддерживается.' });
+        return;
+      }
+      let audio: Buffer;
+      try {
+        audio = await readBody(req, MAX_AUDIO_BYTES);
+      } catch (err) {
+        sendJson(res, err instanceof AssistantError ? err.status : 400, {
+          ok: false,
+          error: err instanceof AssistantError ? err.message : 'Не удалось получить запись.',
+        });
+        return;
+      }
+      if (config.apiKey && !voiceLimiter.take(clientIp(req, config.trustProxy))) {
+        sendJson(res, 429, { ok: false, error: 'Слишком много голосовых запросов. Подождите минуту.' });
+        return;
+      }
+      const started = Date.now();
+      const abort = new AbortController();
+      res.on('close', () => {
+        if (!res.writableEnded) abort.abort();
+      });
+      const result = await handleTranscribeRequest(audio, config, abort.signal);
+      if (abort.signal.aborted) return;
+      // Ни аудио, ни распознанный текст в журнал не пишем
+      console.log(`[assistant] transcribe ${result.status} ${Math.round(audio.length / 1024)} KB ${Date.now() - started} ms`);
+      sendJson(res, result.status, result.body);
       return;
     }
     if (url !== '/api/assistant') {
@@ -392,7 +500,7 @@ export function createAssistantMiddleware(config: AssistantConfig) {
     const started = Date.now();
     let input: unknown;
     try {
-      input = JSON.parse(await readBody(req));
+      input = JSON.parse((await readBody(req)).toString('utf8'));
     } catch (err) {
       const status = err instanceof AssistantError ? err.status : 400;
       sendJson(res, status, { ok: false, error: err instanceof AssistantError ? err.message : 'Некорректный JSON.' });

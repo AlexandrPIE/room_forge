@@ -9,11 +9,11 @@
 
 - ИИ-ассистент на DeepSeek (`deepseek-flash`): плавающая кнопка чата и окно в стиле glass (`src/components/AssistantChat.tsx`). По одному текстовому или голосовому запросу строится 2D-план с дверями, окнами и мебелью из каталога и, следовательно, 3D-модель; предпросмотр в чате, применение по кнопке одним шагом истории (`store.applyGeneratedFloor`), диалог «Заменить текущий план?», если проект не пуст; следующий запрос правит последний план.
 - `src/assistant/planSpec.ts` и `planBuilder.ts`: модель описывает помещения, проёмы и предметы, а стены без дублей, проёмы и расстановку мебели без пересечений строит детерминированный построитель с проверкой `validation.ts`; не поместившееся выводится в «Не учтено».
-- Голосовой ввод через Web Speech API (`src/assistant/speech.ts`).
+- Голосовой ввод на русском: запись в браузере (`src/assistant/voiceRecorder.ts`: моно 16 кГц, 16-битный WAV, автоостановка после паузы, до 115 с) и распознавание на сервере через DeepSeek Speech to Text (`POST /api/assistant/transcribe` -> `/v1/tools/asr`, язык определяется автоматически); одинаково работает в Chrome, Safari и Firefox. Тесты кодирования WAV и маршрута распознавания.
 - `server/`: production-сервер на `node:http` (статика + `/api/assistant`, `/healthz`), прокси к DeepSeek с ключом из окружения, одной попыткой исправления по ошибкам построителя и лимитом запросов по IP; тот же обработчик подключён к `npm run dev` / `npm run preview`.
 - `Dockerfile`, `docker-compose.yml`, `.dockerignore`, `.env.example`; скрипты `npm run build:server` и `npm start`.
 - Сервер ассистента учитывает `HTTPS_PROXY` / `NO_PROXY` (`proxyAwareFetch`), а текст сетевой ошибки содержит её код (`EBADF`, `ENOTFOUND` и т.п.); Docker-образ — `node:24-alpine`.
-- 17 тестов: `src/assistant/planBuilder.test.ts` (9), `server/assistantApi.test.ts` (8); `npm test` — 119 тестов в 14 файлах.
+- 22 теста: `src/assistant/planBuilder.test.ts` (9), `server/assistantApi.test.ts` (11), `src/assistant/voiceRecorder.test.ts` (2); `npm test` — 124 теста в 15 файлах.
 
 ### Изменено
 
