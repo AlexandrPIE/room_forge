@@ -16,18 +16,21 @@ import {
   BrickWall,
   Camera,
   Check,
+  ChevronUp,
   Compass,
   CornerUpLeft,
   CornerUpRight,
-  Eye,
   Footprints,
   LogOut,
+  Map as MapIcon,
   PackagePlus,
   RotateCcw,
   RotateCw,
+  Ruler,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { formatMeters } from '../geometry/math';
 import { getCatalogItem } from '../model/catalog';
 import type {
   FloorData,
@@ -66,11 +69,20 @@ import {
   WALK_EYE_HEIGHT_METERS,
   WALK_KEY_CODES,
   WALK_MAX_PITCH_RAD,
+  buildWalkDoors,
   buildWalkObstacles,
+  computeWalkArrows,
+  computeWalkAxisAngle,
+  computeWalkCeiling,
+  computeWalkMinimapSize,
   computeWalkMinimapTransform,
+  findWalkRoomIndex,
+  glideWalk,
   isWalkInputActive,
+  measureWalkRuler,
   minimapToWorld,
   moveWithCollisions,
+  pickWalkScaleBar,
   resolveWalkCollisions,
   stepWalk,
   walkBoxCorners,
@@ -78,8 +90,11 @@ import {
   walkInputFromKeys,
   worldToMinimap,
   yawFromDirection,
+  type WalkArrow,
   type WalkBox,
+  type WalkDoor,
   type WalkPose,
+  type WalkRulerResult,
 } from '../three/walkNavigation';
 
 export interface Viewer3DHandle {
@@ -110,7 +125,7 @@ interface Viewer3DProps {
   onNotifyError: (msg: string) => void;
 }
 
-type CameraPreset = 'overview' | 'top' | 'inside';
+type CameraPreset = 'overview' | 'top';
 
 /** Вертикальный угол обзора орбитальной камеры и камеры режима «Прогулка» */
 const ORBIT_FOV_DEG = 46;
@@ -121,8 +136,22 @@ const WALK_LOOK_RAD_PER_PX = 0.0045;
 const WALK_WHEEL_METERS_PER_PX = 0.004;
 /** Короткое нажатие клавиши или кнопки-стрелки длится не меньше этого времени (заметный шаг), мс */
 const WALK_MIN_KEY_HOLD_MS = 130;
-/** Размер мини-карты «Прогулки», CSS px */
-const WALK_MINIMAP_SIZE_PX = 148;
+/** Наклон диска со стрелками направлений (вид «на полу»), градусы */
+const WALK_COMPASS_TILT_DEG = 56;
+/** Точка ниже этой высоты считается полом: клик по ней — перейти туда, м */
+const WALK_FLOOR_CLICK_MAX_Y = 0.06;
+/** Мини-карта «Прогулки»: предельные размеры (по пропорциям плана) и отступ, CSS px */
+const WALK_MINIMAP_MAX_WIDTH_PX = 184;
+const WALK_MINIMAP_MAX_HEIGHT_PX = 148;
+const WALK_MINIMAP_MIN_SIDE_PX = 96;
+const WALK_MINIMAP_PADDING_PX = 12;
+
+/** Помещение на мини-карте: контур в мировых метрах и подпись как в сводке этажа */
+interface WalkMinimapRoom {
+  pts: { x: number; z: number }[];
+  label: string;
+  areaMetersSq: number | null;
+}
 
 /** Состояние режима «Прогулка»: живёт только в просмотрщике, в проект не сохраняется */
 interface WalkRuntime {
@@ -135,6 +164,18 @@ interface WalkRuntime {
   releaseTimers: Map<string, number>;
   collide: boolean;
   lastTs: number;
+  /** Плавный переход по точкам (клик по стрелке или по полу); stalled — кадры без продвижения */
+  glide: { points: { x: number; z: number }[]; stalled: number } | null;
+  /** Для каких условий посчитаны стрелки направлений и когда */
+  arrowsSig: string;
+  arrowsTs: number;
+  /** Линейка: точки замера и точка под курсором в мировых координатах */
+  ruler: {
+    active: boolean;
+    a: THREE.Vector3 | null;
+    b: THREE.Vector3 | null;
+    hover: THREE.Vector3 | null;
+  };
   /** Орбитальная камера до входа в прогулку — возвращается при выходе */
   savedPosition: THREE.Vector3 | null;
   savedTarget: THREE.Vector3 | null;
@@ -161,6 +202,27 @@ const _right = new THREE.Vector3();
 const _forward = new THREE.Vector3();
 const _panDelta = new THREE.Vector3();
 const _camOffset = new THREE.Vector3();
+const _projPt = new THREE.Vector3();
+
+/** Текстура потолка «Прогулки»: светлые плиты 0.6 × 0.6 м с тонкими швами */
+function createCeilingTileTexture(): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 64;
+  canvas.height = 64;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#ECE9E2';
+    ctx.fillRect(0, 0, 64, 64);
+    ctx.strokeStyle = '#D3CEC4';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(0, 0, 64, 64);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
 
 /** Программный WebGL (SwiftShader, llvmpipe): без бесконечного рендера и backdrop-filter поверх холста */
 export function detectSoftwareWebGL(): boolean {
@@ -220,6 +282,12 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
     const [placementRotation, setPlacementRotation] = useState<number>(0);
     const [walkMode, setWalkMode] = useState<boolean>(false);
     const [walkCollide, setWalkCollide] = useState<boolean>(true);
+    const [walkArrows, setWalkArrows] = useState<WalkArrow[]>([]);
+    const [walkRulerOn, setWalkRulerOn] = useState<boolean>(false);
+    const [walkRulerInfo, setWalkRulerInfo] = useState<{
+      stage: 'a' | 'b' | 'done';
+      result: WalkRulerResult | null;
+    }>({ stage: 'a', result: null });
 
     const rendererRef = useRef<THREE.WebGLRenderer | null>(null);
     const sceneRef = useRef<THREE.Scene | null>(null);
@@ -257,12 +325,38 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
       releaseTimers: new Map<string, number>(),
       collide: true,
       lastTs: 0,
+      glide: null,
+      arrowsSig: '',
+      arrowsTs: 0,
+      ruler: { active: false, a: null, b: null, hover: null },
       savedPosition: null,
       savedTarget: null,
     });
     const walkBoxesRef = useRef<WalkBox[]>([]);
+    const walkDoorsRef = useRef<WalkDoor[]>([]);
+    const walkAxisRef = useRef<number>(0);
+    const walkSceneVersionRef = useRef<number>(0);
     const sceneScaleRef = useRef<number>(1);
+    const prevFloorRef = useRef<FloorData | null>(null);
     const minimapRef = useRef<HTMLCanvasElement>(null);
+    const minimapRoomLabelRef = useRef<HTMLSpanElement>(null);
+    const minimapRoomAreaRef = useRef<HTMLSpanElement>(null);
+    const minimapRoomIdxRef = useRef<number | null>(null);
+    const walkRoomsRef = useRef<WalkMinimapRoom[]>([]);
+    const floorCalibratedRef = useRef<boolean>(true);
+    const compassDiscRef = useRef<HTMLDivElement>(null);
+    const rulerLabelRef = useRef<HTMLDivElement>(null);
+    // Объекты сцены «Прогулки»: потолок, метка на полу под курсором, линейка
+    const ceilingRef = useRef<THREE.Mesh | null>(null);
+    const ceilingMatRef = useRef<THREE.MeshBasicMaterial | null>(null);
+    const floorCursorRef = useRef<THREE.Mesh | null>(null);
+    const rulerPartsRef = useRef<{
+      group: THREE.Group;
+      line: THREE.Line;
+      dotA: THREE.Mesh;
+      dotB: THREE.Mesh;
+      dotHover: THREE.Mesh;
+    } | null>(null);
 
     // Актуальные пропсы в ref, чтобы DOM-слушатели внутри mount-эффекта не пересоздавали WebGL
     const latestPropsRef = useRef({
@@ -304,65 +398,288 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
       camera.rotation.set(pose.pitch, pose.yaw, 0);
     }, []);
 
-    /** Мини-карта «Прогулки»: стены, предметы, положение и направление взгляда наблюдателя */
+    /** Размер мини-карты под пропорции плана и преобразование мир -> пиксели карты */
+    const getWalkMinimapLayout = useCallback(() => {
+      const size = computeWalkMinimapSize(
+        boundsRef.current,
+        WALK_MINIMAP_MAX_WIDTH_PX,
+        WALK_MINIMAP_MAX_HEIGHT_PX,
+        WALK_MINIMAP_MIN_SIDE_PX,
+      );
+      return { ...size, t: computeWalkMinimapTransform(boundsRef.current, size, WALK_MINIMAP_PADDING_PX) };
+    }, []);
+
+    /** Мини-карта «Прогулки»: помещения, стены, двери, предметы, положение и направление взгляда */
     const drawWalkMinimap = useCallback(() => {
       const canvas = minimapRef.current;
       if (!canvas) return;
-      const size = WALK_MINIMAP_SIZE_PX;
+      const { width: w, height: h, t } = getWalkMinimapLayout();
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      const px = Math.round(size * dpr);
-      if (canvas.width !== px || canvas.height !== px) {
-        canvas.width = px;
-        canvas.height = px;
+      const pw = Math.round(w * dpr);
+      const ph = Math.round(h * dpr);
+      if (canvas.width !== pw || canvas.height !== ph) {
+        canvas.width = pw;
+        canvas.height = ph;
+        canvas.style.width = `${w}px`;
+        canvas.style.height = `${h}px`;
       }
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.fillStyle = '#F8FAFC';
-      ctx.fillRect(0, 0, size, size);
+      ctx.clearRect(0, 0, w, h);
 
-      const t = computeWalkMinimapTransform(boundsRef.current, size, 10);
-      const drawBoxes = (kind: WalkBox['kind'], fill: string) => {
-        ctx.fillStyle = fill;
-        ctx.strokeStyle = fill;
-        ctx.lineWidth = 1;
-        for (const box of walkBoxesRef.current) {
-          if (box.kind !== kind) continue;
-          const corners = walkBoxCorners(box);
-          ctx.beginPath();
-          corners.forEach((c, i) => {
-            const p = worldToMinimap(t, c.x, c.z);
-            if (i === 0) ctx.moveTo(p.px, p.py);
-            else ctx.lineTo(p.px, p.py);
-          });
-          ctx.closePath();
-          ctx.fill();
-          // Обводка, чтобы тонкие стены большого плана не исчезали
-          ctx.stroke();
+      // Фон: мягкий градиент и точечная сетка с шагом 0.5–10 м
+      const bg = ctx.createLinearGradient(0, 0, 0, h);
+      bg.addColorStop(0, '#1A2840');
+      bg.addColorStop(1, '#111C30');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, w, h);
+      const gridStep = [0.5, 1, 2, 5, 10].find((m) => m * t.scale >= 9) ?? 10;
+      const gridPx = gridStep * t.scale;
+      const gx0 = ((t.originX % gridPx) + gridPx) % gridPx;
+      const gy0 = ((t.originY % gridPx) + gridPx) % gridPx;
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.16)';
+      for (let gx = gx0; gx < w; gx += gridPx) {
+        for (let gy = gy0; gy < h; gy += gridPx) {
+          ctx.fillRect(gx - 0.5, gy - 0.5, 1, 1);
         }
-      };
-      drawBoxes('object', '#CBD5E1');
-      drawBoxes('wall', '#334155');
+      }
 
+      const tracePoly = (pts: { x: number; z: number }[]) => {
+        ctx.beginPath();
+        pts.forEach((c, i) => {
+          const p = worldToMinimap(t, c.x, c.z);
+          if (i === 0) ctx.moveTo(p.px, p.py);
+          else ctx.lineTo(p.px, p.py);
+        });
+        ctx.closePath();
+      };
+
+      // Помещения: текущее подсвечено
       const { pose } = walkRef.current;
+      const rooms = walkRoomsRef.current;
+      const roomIdx = findWalkRoomIndex(
+        rooms.map((r) => r.pts),
+        pose.x,
+        pose.z,
+      );
+      rooms.forEach((room, i) => {
+        tracePoly(room.pts);
+        ctx.fillStyle = i === roomIdx ? 'rgba(59, 130, 246, 0.26)' : 'rgba(148, 163, 184, 0.09)';
+        ctx.fill();
+      });
+
+      // Предметы и стены
+      ctx.lineJoin = 'round';
+      for (const box of walkBoxesRef.current) {
+        if (box.kind !== 'object') continue;
+        tracePoly(walkBoxCorners(box));
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.42)';
+        ctx.fill();
+      }
+      ctx.fillStyle = '#E2E8F0';
+      ctx.strokeStyle = '#E2E8F0';
+      ctx.lineWidth = 1;
+      for (const box of walkBoxesRef.current) {
+        if (box.kind !== 'wall') continue;
+        tracePoly(walkBoxCorners(box));
+        ctx.fill();
+        // Обводка, чтобы тонкие стены большого плана не исчезали
+        ctx.stroke();
+      }
+
+      // Двери — жёлтые, как стрелки-переходы в прогулке
+      ctx.strokeStyle = '#FBBF24';
+      ctx.lineWidth = 2;
+      ctx.lineCap = 'round';
+      for (const door of walkDoorsRef.current) {
+        const half = door.width / 2;
+        const a = worldToMinimap(t, door.x - door.nz * half, door.z + door.nx * half);
+        const b = worldToMinimap(t, door.x + door.nz * half, door.z - door.nx * half);
+        ctx.beginPath();
+        ctx.moveTo(a.px, a.py);
+        ctx.lineTo(b.px, b.py);
+        ctx.stroke();
+      }
+      ctx.lineCap = 'butt';
+
+      // Наблюдатель: конус взгляда с градиентом и точка с белой обводкой
       const me = worldToMinimap(t, pose.x, pose.z);
-      const cx = Math.max(5, Math.min(size - 5, me.px));
-      const cy = Math.max(5, Math.min(size - 5, me.py));
+      const cx = Math.max(6, Math.min(w - 6, me.px));
+      const cy = Math.max(6, Math.min(h - 6, me.py));
       const dir = walkDirection(pose.yaw);
       const heading = Math.atan2(dir.z, dir.x);
-      ctx.fillStyle = 'rgba(37, 99, 235, 0.26)';
+      const coneR = 34;
+      const cone = ctx.createRadialGradient(cx, cy, 2, cx, cy, coneR);
+      cone.addColorStop(0, 'rgba(96, 165, 250, 0.62)');
+      cone.addColorStop(1, 'rgba(96, 165, 250, 0)');
+      ctx.fillStyle = cone;
       ctx.beginPath();
       ctx.moveTo(cx, cy);
-      ctx.arc(cx, cy, 26, heading - 0.55, heading + 0.55);
+      ctx.arc(cx, cy, coneR, heading - 0.6, heading + 0.6);
       ctx.closePath();
       ctx.fill();
-      ctx.fillStyle = '#2563EB';
-      ctx.strokeStyle = '#FFFFFF';
-      ctx.lineWidth = 1.5;
+      ctx.fillStyle = 'rgba(59, 130, 246, 0.28)';
       ctx.beginPath();
-      ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+      ctx.arc(cx, cy, 8.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#3B82F6';
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
       ctx.fill();
       ctx.stroke();
+
+      // Масштабная линейка; на некалиброванном плане размер условный
+      const bar = pickWalkScaleBar(t.scale, 40);
+      const bx = 8;
+      const by = h - 8;
+      ctx.strokeStyle = 'rgba(226, 232, 240, 0.85)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(bx, by - 3);
+      ctx.lineTo(bx, by);
+      ctx.lineTo(bx + bar.px, by);
+      ctx.lineTo(bx + bar.px, by - 3);
+      ctx.stroke();
+      ctx.font = '600 9px "IBM Plex Mono", ui-monospace, monospace';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = 'rgba(226, 232, 240, 0.9)';
+      const barText = `${String(bar.meters).replace('.', ',')} м${floorCalibratedRef.current ? '' : ' (усл.)'}`;
+      ctx.fillText(barText, bx + bar.px + 4, by - 1.5);
+
+      // Подпись помещения в заголовке карточки — только при смене
+      if (minimapRoomIdxRef.current !== roomIdx) {
+        minimapRoomIdxRef.current = roomIdx;
+        const room = roomIdx >= 0 ? rooms[roomIdx] : null;
+        if (minimapRoomLabelRef.current) {
+          minimapRoomLabelRef.current.textContent = room ? room.label : rooms.length ? 'Вне помещений' : 'План этажа';
+        }
+        if (minimapRoomAreaRef.current) {
+          minimapRoomAreaRef.current.textContent =
+            room && room.areaMetersSq !== null ? `≈ ${room.areaMetersSq.toFixed(1)} м²` : '';
+        }
+      }
+    }, [getWalkMinimapLayout]);
+
+    /** Стрелки направлений: пересчёт при смене места, препятствий или режима «Сквозь стены» */
+    const refreshWalkArrows = useCallback((force: boolean) => {
+      const walk = walkRef.current;
+      if (!walk.active) return;
+      const now = performance.now();
+      if (!force && now - walk.arrowsTs < 120) return;
+      const sig = `${walk.pose.x.toFixed(2)}:${walk.pose.z.toFixed(2)}:${walk.collide}:${walkSceneVersionRef.current}`;
+      if (sig === walk.arrowsSig) return;
+      walk.arrowsSig = sig;
+      walk.arrowsTs = now;
+      setWalkArrows(
+        computeWalkArrows(
+          walk.pose,
+          walk.collide ? walkBoxesRef.current : null,
+          walkDoorsRef.current,
+          walkAxisRef.current,
+        ),
+      );
+    }, []);
+
+    /** Линия, точки и подпись линейки по текущему состоянию замера */
+    const syncRulerMeshes = useCallback(() => {
+      const parts = rulerPartsRef.current;
+      if (!parts) return;
+      const { a, b, hover, active } = walkRef.current.ruler;
+      const end = b ?? (a ? hover : null);
+      parts.group.visible = active;
+      parts.dotA.visible = Boolean(a);
+      if (a) parts.dotA.position.copy(a);
+      parts.dotB.visible = Boolean(b);
+      if (b) parts.dotB.position.copy(b);
+      parts.dotHover.visible = Boolean(hover) && !b;
+      if (hover) parts.dotHover.position.copy(hover);
+      parts.line.visible = Boolean(a && end);
+      if (a && end) {
+        const pos = parts.line.geometry.getAttribute('position') as THREE.BufferAttribute;
+        pos.setXYZ(0, a.x, a.y, a.z);
+        pos.setXYZ(1, end.x, end.y, end.z);
+        pos.needsUpdate = true;
+        parts.line.geometry.computeBoundingSphere();
+      }
+    }, []);
+
+    /** HTML-слой «Прогулки» на кадр: поворот диска стрелок и подпись линейки у середины отрезка */
+    const syncWalkOverlays = useCallback(() => {
+      const walk = walkRef.current;
+      const disc = compassDiscRef.current;
+      if (disc) {
+        disc.style.transform = `rotateX(${WALK_COMPASS_TILT_DEG}deg) rotateZ(${walk.pose.yaw}rad)`;
+      }
+      const label = rulerLabelRef.current;
+      const camera = cameraRef.current;
+      const renderer = rendererRef.current;
+      if (!label || !camera || !renderer) return;
+      const { a, b, hover, active } = walk.ruler;
+      const end = b ?? (a ? hover : null);
+      if (!active || !a || !end) {
+        label.style.display = 'none';
+        return;
+      }
+      camera.updateMatrixWorld();
+      _projPt.copy(a).add(end).multiplyScalar(0.5).project(camera);
+      if (_projPt.z < -1 || _projPt.z > 1) {
+        label.style.display = 'none';
+        return;
+      }
+      const w = renderer.domElement.clientWidth;
+      const h = renderer.domElement.clientHeight;
+      label.style.display = 'block';
+      label.style.left = `${((_projPt.x * 0.5 + 0.5) * w).toFixed(1)}px`;
+      label.style.top = `${((-_projPt.y * 0.5 + 0.5) * h).toFixed(1)}px`;
+      const text = formatMeters(a.distanceTo(end));
+      // Без калибровки размеры сцены условные — помечаем это прямо в подписи
+      label.textContent = latestPropsRef.current.floor.calibration ? text : `≈ ${text} (усл.)`;
+    }, []);
+
+    /** Включает или выключает линейку «Прогулки»; замер при этом сбрасывается */
+    const setWalkRuler = useCallback(
+      (on: boolean) => {
+        const walk = walkRef.current;
+        walk.ruler = { active: on && walk.active, a: null, b: null, hover: null };
+        if (floorCursorRef.current) floorCursorRef.current.visible = false;
+        syncRulerMeshes();
+        setWalkRulerOn(walk.ruler.active);
+        setWalkRulerInfo({ stage: 'a', result: null });
+        requestRenderRef.current();
+      },
+      [syncRulerMeshes],
+    );
+
+    /** Клик линейкой по точке сцены: первая точка, затем вторая; третий клик начинает новый замер */
+    const placeRulerPoint = useCallback(
+      (point: THREE.Vector3) => {
+        const ruler = walkRef.current.ruler;
+        if (!ruler.active) return;
+        if (!ruler.a || ruler.b) {
+          ruler.a = point.clone();
+          ruler.b = null;
+          setWalkRulerInfo({ stage: 'b', result: null });
+        } else {
+          ruler.b = point.clone();
+          setWalkRulerInfo({ stage: 'done', result: measureWalkRuler(ruler.a, ruler.b) });
+        }
+        syncRulerMeshes();
+        requestRenderRef.current();
+      },
+      [syncRulerMeshes],
+    );
+
+    /** Плавный переход наблюдателя по точкам (клик по стрелке направления или по полу) */
+    const startWalkGlide = useCallback((points: { x: number; z: number }[]) => {
+      const walk = walkRef.current;
+      if (!walk.active || points.length === 0) return;
+      walk.glide = { points: points.map((p) => ({ x: p.x, z: p.z })), stalled: 0 };
+      walk.lastTs = 0;
+      if (floorCursorRef.current) floorCursorRef.current.visible = false;
+      requestRenderRef.current();
     }, []);
 
     const clearWalkKeys = useCallback(() => {
@@ -380,6 +697,16 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
       if (!walk.active) return;
       walk.active = false;
       clearWalkKeys();
+      walk.glide = null;
+      walk.arrowsSig = '';
+      walk.ruler = { active: false, a: null, b: null, hover: null };
+      syncRulerMeshes();
+      // Потолок нужен только изнутри: в орбитальном виде он закрыл бы план
+      if (ceilingRef.current) ceilingRef.current.visible = false;
+      if (floorCursorRef.current) floorCursorRef.current.visible = false;
+      setWalkArrows([]);
+      setWalkRulerOn(false);
+      setWalkRulerInfo({ stage: 'a', result: null });
       const camera = cameraRef.current;
       const controls = controlsRef.current;
       if (camera && controls) {
@@ -396,7 +723,7 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
       walk.savedTarget = null;
       setWalkMode(false);
       requestRenderRef.current();
-    }, [clearWalkKeys]);
+    }, [clearWalkKeys, syncRulerMeshes]);
 
     /** Вход в «Прогулку»: наблюдатель встаёт на пол в точке, на которую смотрит камера */
     const enterWalk = useCallback(() => {
@@ -418,7 +745,7 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
       }
       const yaw = _forward.lengthSq() < 1e-6 ? 0 : yawFromDirection(_forward.x, _forward.z);
 
-      // Камера уже на уровне глаз (пресет «Внутри») — остаёмся на её месте
+      // Камера уже опущена к уровню глаз — остаёмся на её месте
       const fromEyeLevel = camera.position.y <= 2.5;
       const startX = fromEyeLevel ? camera.position.x : controls.target.x;
       const startZ = fromEyeLevel ? camera.position.z : controls.target.z;
@@ -428,20 +755,25 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
 
       walk.pose = { x: start.x, z: start.z, yaw, pitch: 0 };
       clearWalkKeys();
+      walk.glide = null;
+      walk.arrowsSig = '';
       walk.active = true;
+      if (ceilingRef.current) ceilingRef.current.visible = true;
       controls.enabled = false;
       camera.fov = WALK_FOV_DEG;
       camera.updateProjectionMatrix();
       userInteractedRef.current = true;
       applyWalkCamera();
+      refreshWalkArrows(true);
       setWalkMode(true);
       requestRenderRef.current();
-    }, [applyWalkCamera, clearWalkKeys]);
+    }, [applyWalkCamera, clearWalkKeys, refreshWalkArrows]);
 
-    /** Мгновенный переход наблюдателя в точку пола (двойной клик в 3D, клик по мини-карте) */
+    /** Мгновенный переход наблюдателя в точку плана (клик по мини-карте) */
     const teleportWalker = useCallback((x: number, z: number) => {
       const walk = walkRef.current;
       if (!walk.active) return;
+      walk.glide = null;
       const p = walk.collide ? resolveWalkCollisions(x, z, walkBoxesRef.current) : { x, z };
       walk.pose = { ...walk.pose, x: p.x, z: p.z };
       requestRenderRef.current();
@@ -507,13 +839,9 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
           span * 1.02 * aspectBoost,
         );
         controls.target.set(0, Math.min(1.0, b.maxHeight * 0.3), 0);
-      } else if (preset === 'top') {
+      } else {
         camera.position.set(0, Math.max(12, span * 1.4 * aspectBoost), 0.01);
         controls.target.set(0, 0, 0);
-      } else {
-        // Внутренний осмотр на уровне глаз человека (~1.65 м)
-        camera.position.set(-span * 0.18, 1.65, span * 0.24);
-        controls.target.set(span * 0.15, 1.45, -span * 0.15);
       }
       controls.update();
       activePresetRef.current = preset;
@@ -665,6 +993,69 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
       ghostMatRef.current = ghostMat;
       ghostRingMatRef.current = ghostRingMat;
 
+      // «Прогулка»: потолок (сам меш пересобирается вместе с этажом), метка на полу, линейка
+      const ceilingTex = createCeilingTileTexture();
+      ceilingTex.anisotropy = Math.min(8, Math.max(1, renderer.capabilities.getMaxAnisotropy()));
+      const ceilingMat = new THREE.MeshBasicMaterial({ color: 0xffffff, map: ceilingTex });
+      ceilingMatRef.current = ceilingMat;
+
+      // Синее кольцо заметно и на светлом покрытии, и на плитке пола
+      const floorCursorMat = new THREE.MeshBasicMaterial({
+        color: 0x2563eb,
+        transparent: true,
+        opacity: 0.8,
+        depthWrite: false,
+      });
+      const floorCursor = new THREE.Mesh(new THREE.RingGeometry(0.17, 0.25, 40), floorCursorMat);
+      floorCursor.rotation.x = -Math.PI / 2;
+      floorCursor.position.y = 0.02;
+      floorCursor.renderOrder = 4;
+      floorCursor.visible = false;
+      scene.add(floorCursor);
+      floorCursorRef.current = floorCursor;
+
+      // Линейка рисуется поверх сцены (depthTest: false), чтобы отрезок не прятался за стеной
+      const rulerLineMat = new THREE.LineBasicMaterial({
+        color: 0xf59e0b,
+        depthTest: false,
+        transparent: true,
+      });
+      const rulerDotMat = new THREE.MeshBasicMaterial({
+        color: 0xf59e0b,
+        depthTest: false,
+        transparent: true,
+      });
+      const rulerHoverMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        depthTest: false,
+        transparent: true,
+        opacity: 0.9,
+      });
+      const rulerDotGeo = new THREE.SphereGeometry(0.045, 16, 12);
+      const rulerLineGeo = new THREE.BufferGeometry();
+      rulerLineGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+      const rulerLine = new THREE.Line(rulerLineGeo, rulerLineMat);
+      rulerLine.frustumCulled = false;
+      const rulerDotA = new THREE.Mesh(rulerDotGeo, rulerDotMat);
+      const rulerDotB = new THREE.Mesh(rulerDotGeo, rulerDotMat);
+      const rulerDotHover = new THREE.Mesh(rulerDotGeo, rulerHoverMat);
+      rulerDotHover.scale.setScalar(0.7);
+      const rulerGroup = new THREE.Group();
+      rulerGroup.add(rulerLine, rulerDotA, rulerDotB, rulerDotHover);
+      rulerGroup.renderOrder = 10;
+      rulerGroup.traverse((child) => {
+        child.renderOrder = 10;
+      });
+      rulerGroup.visible = false;
+      scene.add(rulerGroup);
+      rulerPartsRef.current = {
+        group: rulerGroup,
+        line: rulerLine,
+        dotA: rulerDotA,
+        dotB: rulerDotB,
+        dotHover: rulerDotHover,
+      };
+
       // On-demand рендеринг с software-WebGL pacing (afterDraw)
       let rafId = 0;
       let timerId = 0;
@@ -716,7 +1107,9 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
           host.dataset.walkX = walk.pose.x.toFixed(3);
           host.dataset.walkZ = walk.pose.z.toFixed(3);
           host.dataset.walkYaw = walk.pose.yaw.toFixed(3);
+          host.dataset.walkGlide = walk.glide ? '1' : '0';
         } else if (host.dataset.walk) {
+          delete host.dataset.walkGlide;
           delete host.dataset.walk;
           delete host.dataset.walkX;
           delete host.dataset.walkZ;
@@ -727,16 +1120,36 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
       /** Кадр «Прогулки»: шаг по зажатым клавишам, затем камера и мини-карта */
       function advanceWalk(now: number) {
         const walk = walkRef.current;
+        const boxes = walk.collide ? walkBoxesRef.current : null;
         const input = walkInputFromKeys(walk.keys);
+        const dt = walk.lastTs > 0 ? Math.min(0.25, (now - walk.lastTs) / 1000) : 1 / 60;
         if (isWalkInputActive(input)) {
-          const dt = walk.lastTs > 0 ? Math.min(0.25, (now - walk.lastTs) / 1000) : 1 / 60;
+          // Клавиши важнее перехода по стрелке: нажатие его отменяет
+          walk.glide = null;
           walk.lastTs = now;
-          walk.pose = stepWalk(walk.pose, input, dt, walk.collide ? walkBoxesRef.current : null);
+          walk.pose = stepWalk(walk.pose, input, dt, boxes);
+        } else if (walk.glide) {
+          walk.lastTs = now;
+          const step = glideWalk(walk.pose.x, walk.pose.z, walk.glide.points[0], dt, boxes);
+          walk.pose = { ...walk.pose, x: step.x, z: step.z };
+          if (step.arrived) {
+            walk.glide.points.shift();
+            walk.glide.stalled = 0;
+            if (walk.glide.points.length === 0) walk.glide = null;
+          } else if (step.blocked) {
+            // Упёрлись в препятствие — останавливаемся, а не толкаемся в него
+            walk.glide.stalled += 1;
+            if (walk.glide.stalled >= 4) walk.glide = null;
+          } else {
+            walk.glide.stalled = 0;
+          }
         } else {
           walk.lastTs = 0;
         }
         applyWalkCamera();
         drawWalkMinimap();
+        syncWalkOverlays();
+        refreshWalkArrows(false);
       }
 
       function requestRender() {
@@ -760,7 +1173,11 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
             if (disposed) return;
             // Следующий кадр — только пока есть что рисовать: изменилась сцена или идёт движение
             // (постоянного цикла нет: отпустили клавиши — рендер останавливается)
-            const walking = walk.active && isWalkInputActive(walkInputFromKeys(walk.keys));
+            const walking =
+              walk.active &&
+              (walk.glide !== null || isWalkInputActive(walkInputFromKeys(walk.keys)));
+            // Остановились — стрелки направлений пересчитываются для новой точки
+            if (walk.active && !walking) refreshWalkArrows(true);
             if (renderDirty || walking) requestRender();
           };
           if (isSoftwareGl) afterDraw(done);
@@ -871,6 +1288,23 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
         const hits = _raycaster.intersectObjects(groups, true);
         if (hits.length === 0) return null;
         return findEntityByType(hits[0].object, 'wall');
+      };
+
+      /** Первая видимая поверхность под курсором: пол, стена, предмет или потолок */
+      const raycastScene = (clientX: number, clientY: number): THREE.Vector3 | null => {
+        const rect = renderer.domElement.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return null;
+        _ndc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+        _ndc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+        _raycaster.setFromCamera(_ndc, camera);
+        const targets: THREE.Object3D[] = [];
+        if (floorGroupRef.current) targets.push(floorGroupRef.current);
+        if (ceilingRef.current?.visible) targets.push(ceilingRef.current);
+        // Контурные линии стен пропускаем: у них широкий порог попадания
+        const hit = _raycaster
+          .intersectObjects(targets, true)
+          .find((h) => h.object instanceof THREE.Mesh && h.object.visible);
+        return hit ? hit.point : null;
       };
 
       let pointerDownPos: { x: number; y: number; button: number } | null = null;
@@ -985,6 +1419,29 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
           }
         }
 
+        // «Прогулка»: метка на полу под курсором (куда перейти) или точка линейки
+        const walk = walkRef.current;
+        if (walk.active && (walk.ruler.active || props.tool !== 'object')) {
+          const now = performance.now();
+          if (now - lastHoverMoveTs < 16) return;
+          lastHoverMoveTs = now;
+          const hit = raycastScene(e.clientX, e.clientY);
+          const cursor = floorCursorRef.current;
+          if (walk.ruler.active) {
+            walk.ruler.hover = hit ? hit.clone() : null;
+            syncRulerMeshes();
+            requestRender();
+          } else if (cursor) {
+            const onFloor = Boolean(hit && hit.y < WALK_FLOOR_CLICK_MAX_Y && !walk.glide);
+            if (onFloor && hit) cursor.position.set(hit.x, 0.02, hit.z);
+            if (onFloor || cursor.visible) {
+              cursor.visible = onFloor;
+              requestRender();
+            }
+          }
+          return;
+        }
+
         // Предпросмотр размещаемой мебели/оборудования в 3D
         if (props.tool === 'object' && !props.recognitionLocked && ghostGroupRef.current) {
           const now = performance.now();
@@ -1041,6 +1498,26 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
         // Если пользователь крутил или перетаскивал камеру OrbitControls — не считаем это кликом
         if (travel >= 6) return;
 
+        const walk = walkRef.current;
+        if (walk.active && walk.ruler.active) {
+          // Линейка: клик ставит точку замера на поверхности под курсором
+          const hit = raycastScene(e.clientX, e.clientY);
+          if (hit) placeRulerPoint(hit);
+          return;
+        }
+        if (walk.active && props.tool !== 'object') {
+          // Как в панорамах карт: клик по видимому участку пола — перейти туда
+          const hit = raycastScene(e.clientX, e.clientY);
+          if (hit && hit.y < WALK_FLOOR_CLICK_MAX_Y) {
+            if (props.selection && !props.recognitionLocked) props.onSelect(null);
+            const target = walk.collide
+              ? resolveWalkCollisions(hit.x, hit.z, walkBoxesRef.current)
+              : { x: hit.x, z: hit.z };
+            startWalkGlide([target]);
+            return;
+          }
+        }
+
         // Режим добавления мебели и торгового оборудования внутрь 3D-модели
         if (props.tool === 'object' && !props.recognitionLocked) {
           const hit = raycastFloorPlane(e.clientX, e.clientY);
@@ -1080,21 +1557,13 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
           ghostGroupRef.current.visible = false;
           requestRender();
         }
-      };
-
-      // Двойной клик по видимому участку пола в «Прогулке» — перейти в эту точку
-      const onDblClick = (e: MouseEvent) => {
-        if (!walkRef.current.active || latestPropsRef.current.tool === 'object') return;
-        const hit = raycastFloorPlane(e.clientX, e.clientY);
-        if (!hit) return;
-        const floorDist = _raycaster.ray.origin.distanceTo(hit);
-        const blockers = _raycaster.intersectObjects(
-          [...wallGroupsRef.current, ...furnitureGroupsRef.current],
-          true,
-        );
-        // Точка закрыта стеной или предметом — это клик по ним, а не по полу
-        if (blockers.length > 0 && blockers[0].distance < floorDist) return;
-        teleportWalker(hit.x, hit.z);
+        const walk = walkRef.current;
+        if (floorCursorRef.current?.visible || walk.ruler.hover) {
+          if (floorCursorRef.current) floorCursorRef.current.visible = false;
+          walk.ruler.hover = null;
+          syncRulerMeshes();
+          requestRender();
+        }
       };
 
       const onContextLost = (e: Event) => {
@@ -1113,7 +1582,6 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
       domEl.addEventListener('pointerup', onPointerUp);
       domEl.addEventListener('pointerleave', onPointerLeave);
       domEl.addEventListener('pointercancel', endLookDrag);
-      domEl.addEventListener('dblclick', onDblClick);
       domEl.addEventListener('webglcontextlost', onContextLost);
       domEl.addEventListener('webglcontextrestored', onContextRestored);
 
@@ -1156,7 +1624,6 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
         domEl.removeEventListener('pointerup', onPointerUp);
         domEl.removeEventListener('pointerleave', onPointerLeave);
         domEl.removeEventListener('pointercancel', endLookDrag);
-        domEl.removeEventListener('dblclick', onDblClick);
         domEl.removeEventListener('webglcontextlost', onContextLost);
         domEl.removeEventListener('webglcontextrestored', onContextRestored);
         if (ghostGroupRef.current) {
@@ -1173,6 +1640,25 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
         wallGroupsRef.current = [];
         ghostMat.dispose();
         ghostRingMat.dispose();
+        if (ceilingRef.current) {
+          scene.remove(ceilingRef.current);
+          ceilingRef.current.geometry.dispose();
+          ceilingRef.current = null;
+        }
+        ceilingMat.dispose();
+        ceilingTex.dispose();
+        ceilingMatRef.current = null;
+        scene.remove(floorCursor);
+        floorCursor.geometry.dispose();
+        floorCursorMat.dispose();
+        floorCursorRef.current = null;
+        scene.remove(rulerGroup);
+        rulerLineGeo.dispose();
+        rulerDotGeo.dispose();
+        rulerLineMat.dispose();
+        rulerDotMat.dispose();
+        rulerHoverMat.dispose();
+        rulerPartsRef.current = null;
         disposeArchitecturalMaterials(archMats);
         disposeFurnitureMaterials(furnMats);
         floorTex.dispose();
@@ -1188,10 +1674,24 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
         userInteractedRef.current = false;
         // Новая сцена начинается с орбитальной камеры: прогулка не переживает пересоздание WebGL
         walkRef.current.active = false;
+        walkRef.current.glide = null;
+        walkRef.current.ruler = { active: false, a: null, b: null, hover: null };
         clearWalkKeys();
         setWalkMode(false);
+        setWalkArrows([]);
+        setWalkRulerOn(false);
       };
-    }, [applyCameraPreset, applyWalkCamera, clearWalkKeys, drawWalkMinimap, teleportWalker]);
+    }, [
+      applyCameraPreset,
+      applyWalkCamera,
+      clearWalkKeys,
+      drawWalkMinimap,
+      placeRulerPoint,
+      refreshWalkArrows,
+      startWalkGlide,
+      syncRulerMeshes,
+      syncWalkOverlays,
+    ]);
 
     // Клавиатура «Прогулки»: стрелки и WASD — движение, Shift — быстрее, Esc — выход.
     // Слушатель на фазе перехвата: W и D не должны переключать инструменты «Стена» и «Дверь».
@@ -1211,7 +1711,9 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
           if (props.tool === 'object' && !props.recognitionLocked) return;
           e.preventDefault();
           e.stopImmediatePropagation();
-          exitWalk(true);
+          // Первое нажатие убирает линейку, следующее — завершает прогулку
+          if (walk.ruler.active) setWalkRuler(false);
+          else exitWalk(true);
           return;
         }
         if (!WALK_KEY_CODES.has(e.code)) return;
@@ -1234,12 +1736,14 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
         window.removeEventListener('blur', onBlur);
         clearWalkKeys();
       };
-    }, [exitWalk, pressWalkKey, releaseWalkKey, clearWalkKeys]);
+    }, [exitWalk, pressWalkKey, releaseWalkKey, clearWalkKeys, setWalkRuler]);
 
     // Мини-карта появляется в разметке после входа в «Прогулку» — рисуем её сразу
     useEffect(() => {
-      if (walkMode) drawWalkMinimap();
-    }, [walkMode, drawWalkMinimap]);
+      if (!walkMode) return;
+      drawWalkMinimap();
+      syncWalkOverlays();
+    }, [walkMode, drawWalkMinimap, syncWalkOverlays]);
 
     // Синхронизация режима левой кнопки OrbitControls с кнопкой «Перемещение»
     useEffect(() => {
@@ -1367,7 +1871,54 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
       // Препятствия прогулки строятся из того же floor, что и сцена
       const mPerUnit = resolveMetersPerUnit(floor.calibration);
       walkBoxesRef.current = buildWalkObstacles(floor, bounds, mPerUnit);
+      walkDoorsRef.current = buildWalkDoors(floor, bounds, mPerUnit);
+      walkAxisRef.current = computeWalkAxisAngle(walkBoxesRef.current);
+      walkSceneVersionRef.current += 1;
       sceneScaleRef.current = mPerUnit;
+      floorCalibratedRef.current = floor.calibration !== null;
+      walkRoomsRef.current = rooms.map((room, i) => ({
+        pts: room.vertices.map((v) => {
+          const p = floor2DToWorld3D(v, bounds, mPerUnit);
+          return { x: p.x, z: p.z };
+        }),
+        label: `Помещение ${i + 1}`,
+        areaMetersSq: room.areaMetersSq,
+      }));
+      minimapRoomIdxRef.current = null;
+
+      // Потолок над всеми стенами; виден только в «Прогулке»
+      if (ceilingRef.current) {
+        scene.remove(ceilingRef.current);
+        ceilingRef.current.geometry.dispose();
+        ceilingRef.current = null;
+      }
+      const ceilingRect = computeWalkCeiling(floor, bounds, mPerUnit);
+      const ceilingMat = ceilingMatRef.current;
+      if (ceilingRect && ceilingMat) {
+        const cw = ceilingRect.maxX - ceilingRect.minX;
+        const cd = ceilingRect.maxZ - ceilingRect.minZ;
+        ceilingMat.map?.repeat.set(cw / 0.6, cd / 0.6);
+        const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(cw, cd), ceilingMat);
+        // Лицевая сторона смотрит вниз: потолок виден изнутри и не отбрасывает тень на пол
+        ceiling.rotation.x = Math.PI / 2;
+        ceiling.position.set(
+          (ceilingRect.minX + ceilingRect.maxX) / 2,
+          ceilingRect.y,
+          (ceilingRect.minZ + ceilingRect.maxZ) / 2,
+        );
+        ceiling.visible = walk.active;
+        scene.add(ceiling);
+        ceilingRef.current = ceiling;
+      }
+
+      // Замер линейки относится к прежней геометрии — после правки плана он сбрасывается
+      if (prevFloorRef.current !== floor && (walk.ruler.a || walk.ruler.b)) {
+        walk.ruler.a = null;
+        walk.ruler.b = null;
+        syncRulerMeshes();
+        setWalkRulerInfo({ stage: 'a', result: null });
+      }
+      prevFloorRef.current = floor;
       if (walkAnchor2D) {
         const w = floor2DToWorld3D(walkAnchor2D, bounds, mPerUnit);
         const p = walk.collide ? resolveWalkCollisions(w.x, w.z, walkBoxesRef.current) : w;
@@ -1380,7 +1931,7 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
       } else {
         requestRenderRef.current();
       }
-    }, [floor, rooms, selection, applyCameraPreset]);
+    }, [floor, rooms, selection, applyCameraPreset, syncRulerMeshes]);
 
     // Объявлен после пересборки этажа: границы (boundsRef) уже соответствуют новому плану
     useEffect(() => {
@@ -1400,10 +1951,19 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
           // Скрываем ghost-предпросмотр на момент экспорта PNG
           const prevGhostVis = ghostGroupRef.current?.visible ?? false;
           if (ghostGroupRef.current) ghostGroupRef.current.visible = false;
+          // Метка под курсором в снимок не попадает; готовый замер линейки остаётся
+          const cursor = floorCursorRef.current;
+          const hoverDot = rulerPartsRef.current?.dotHover;
+          const prevCursorVis = cursor?.visible ?? false;
+          const prevHoverVis = hoverDot?.visible ?? false;
+          if (cursor) cursor.visible = false;
+          if (hoverDot) hoverDot.visible = false;
           if (walkRef.current.active) applyWalkCamera();
           else controls.update();
           renderer.render(scene, camera);
           const url = renderer.domElement.toDataURL('image/png');
+          if (cursor) cursor.visible = prevCursorVis;
+          if (hoverDot) hoverDot.visible = prevHoverVis;
           if (ghostGroupRef.current) ghostGroupRef.current.visible = prevGhostVis;
           return url;
         },
@@ -1421,7 +1981,11 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
       <div
         ref={containerRef}
         className={`@container relative flex-1 h-full w-full overflow-hidden bg-[#273549] ${
-          isPlacingIn3D ? 'cursor-crosshair' : tool === 'pan' || walkMode ? 'cursor-grab' : ''
+          isPlacingIn3D || walkRulerOn
+            ? 'cursor-crosshair'
+            : tool === 'pan' || walkMode
+              ? 'cursor-grab'
+              : ''
         }`}
         data-testid="viewer-3d-container"
       >
@@ -1464,13 +2028,43 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
             {walkMode && (
               <div
                 data-testid="walk-hud"
+                title="Клавиши: ←↑↓→ и WASD — идти и поворачиваться, Shift — быстрее. Жёлтая стрелка ведёт в дверь."
                 className="pointer-events-auto bg-white border border-[#93C5FD] rounded-lg px-3.5 py-2 shadow-sm flex items-center gap-2.5 text-xs text-[#0F172A]"
               >
                 <Footprints className="w-4 h-4 text-[#2563EB] shrink-0" />
                 <span>
-                  <strong>Прогулка.</strong> Стрелки или WASD — идти, Shift — быстрее, мышь —
-                  осмотреться, двойной клик по полу — перейти, Esc — выйти.
+                  <strong>Прогулка.</strong> Стрелки на диске или клик по полу — идти, тяните мышью —
+                  осмотреться, Esc — выйти.
                 </span>
+              </div>
+            )}
+
+            {walkMode && walkRulerOn && (
+              <div
+                data-testid="walk-ruler-readout"
+                data-stage={walkRulerInfo.stage}
+                data-distance={walkRulerInfo.result ? walkRulerInfo.result.distance.toFixed(3) : ''}
+                role="status"
+                className="pointer-events-auto bg-white border border-[#FCD34D] rounded-lg px-3.5 py-2 shadow-sm flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-[#0F172A]"
+              >
+                <Ruler className="w-4 h-4 text-[#D97706] shrink-0" />
+                {walkRulerInfo.stage === 'a' && (
+                  <span>Линейка: кликните первую точку — на стене, полу, потолке или предмете.</span>
+                )}
+                {walkRulerInfo.stage === 'b' && <span>Линейка: кликните вторую точку.</span>}
+                {walkRulerInfo.stage === 'done' && walkRulerInfo.result && (
+                  <span>
+                    Расстояние:{' '}
+                    <strong className="font-mono">
+                      {floor.calibration ? '' : '≈ '}
+                      {formatMeters(walkRulerInfo.result.distance)}
+                    </strong>
+                    {' · '}в плане {formatMeters(walkRulerInfo.result.horizontal)}
+                    {' · '}по высоте {formatMeters(walkRulerInfo.result.vertical)}
+                    {!floor.calibration && ' · масштаб не откалиброван, размеры условные'}
+                    {' · '}следующий клик — новый замер
+                  </span>
+                )}
               </div>
             )}
 
@@ -1506,30 +2100,98 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
           </div>
         )}
 
-        {/* Мини-карта «Прогулки»: где стоит наблюдатель и куда смотрит; клик — перейти в точку */}
+        {/* Стрелки направлений «Прогулки», как в панорамах карт: диск «лежит на полу» и
+            поворачивается вместе со взглядом; клик по стрелке плавно переносит на шаг или в дверь.
+            Только CSS-трансформации, без backdrop-filter поверх WebGL */}
         {!webglError && walkMode && (
-          <canvas
-            ref={minimapRef}
-            data-testid="walk-minimap"
-            role="img"
-            aria-label="Мини-карта: положение на плане. Клик переносит в выбранную точку"
-            title="Клик — перейти в эту точку плана"
-            onPointerDown={(e) => {
-              const rect = e.currentTarget.getBoundingClientRect();
-              if (rect.width <= 0) return;
-              const k = WALK_MINIMAP_SIZE_PX / rect.width;
-              const t = computeWalkMinimapTransform(boundsRef.current, WALK_MINIMAP_SIZE_PX, 10);
-              const p = minimapToWorld(t, (e.clientX - rect.left) * k, (e.clientY - rect.top) * k);
-              teleportWalker(p.x, p.z);
-            }}
-            style={{ width: WALK_MINIMAP_SIZE_PX, height: WALK_MINIMAP_SIZE_PX }}
-            className="absolute left-3 bottom-14 z-10 hidden @[340px]:block rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] shadow-sm cursor-pointer"
+          <div
+            data-testid="walk-compass"
+            data-arrows={walkArrows.length}
+            className="absolute left-1/2 bottom-[50px] z-10 -ml-[108px] w-[216px] h-[136px] pointer-events-none"
+            style={{ perspective: '560px' }}
+          >
+            <div
+              ref={compassDiscRef}
+              className="absolute left-1/2 top-1/2 -ml-[108px] -mt-[108px] w-[216px] h-[216px] rounded-full border-2 border-white/60"
+              style={{ background: 'rgba(15, 23, 42, 0.36)' }}
+            >
+              {walkArrows.map((arrow) => (
+                <button
+                  key={arrow.id}
+                  type="button"
+                  data-testid={`walk-arrow-${arrow.id}`}
+                  data-kind={arrow.kind}
+                  onClick={() => startWalkGlide(arrow.waypoints)}
+                  aria-label={arrow.kind === 'door' ? 'Пройти в дверь' : 'Перейти в этом направлении'}
+                  title={arrow.kind === 'door' ? 'Пройти в дверь' : 'Перейти на шаг в этом направлении'}
+                  className={`pointer-events-auto absolute left-1/2 top-1/2 -ml-[30px] -mt-[30px] w-[60px] h-[60px] flex items-center justify-center rounded-full transition-colors hover:bg-white/25 active:bg-white/40 ${
+                    arrow.kind === 'door' ? 'text-[#FDE68A]' : 'text-white'
+                  }`}
+                  style={{
+                    transform: `rotate(${arrow.bearing}rad) translateY(-70px)`,
+                    filter: 'drop-shadow(0 1px 2px rgba(15, 23, 42, 0.85))',
+                  }}
+                >
+                  <ChevronUp className="w-14 h-14" strokeWidth={3.5} />
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Подпись линейки у середины отрезка: положение и текст обновляются на каждом кадре */}
+        {!webglError && walkMode && walkRulerOn && (
+          <div
+            ref={rulerLabelRef}
+            data-testid="walk-ruler-label"
+            className="absolute z-10 -translate-x-1/2 -translate-y-[140%] pointer-events-none px-2 py-0.5 rounded-md bg-[#0F172A] text-white text-xs font-mono font-semibold whitespace-nowrap shadow-sm"
+            style={{ display: 'none' }}
           />
+        )}
+
+        {/* Мини-карта «Прогулки»: где стоит наблюдатель и куда смотрит; клик — перейти в точку.
+            Сплошная тёмная карточка без backdrop-filter поверх WebGL */}
+        {!webglError && walkMode && (
+          <div
+            data-testid="walk-minimap-card"
+            className="absolute left-3 bottom-[196px] @[600px]:bottom-14 z-10 hidden @[340px]:block rounded-xl border border-white/10 bg-[#0F172A] p-1.5 shadow-lg shadow-black/25 select-none"
+          >
+            <div className="flex w-0 min-w-full items-center gap-1.5 px-1 pt-0.5 pb-1.5 leading-none">
+              <MapIcon className="w-3 h-3 shrink-0 text-[#60A5FA]" aria-hidden="true" />
+              <span
+                ref={minimapRoomLabelRef}
+                data-testid="walk-minimap-room"
+                className="truncate text-[11px] font-semibold text-white"
+              >
+                План этажа
+              </span>
+              <span
+                ref={minimapRoomAreaRef}
+                className="ml-auto shrink-0 whitespace-nowrap font-mono text-[10px] text-[#94A3B8]"
+              />
+            </div>
+            <canvas
+              ref={minimapRef}
+              data-testid="walk-minimap"
+              role="img"
+              aria-label="Мини-карта: положение на плане. Клик переносит в выбранную точку"
+              title="Клик — перейти в эту точку плана"
+              onPointerDown={(e) => {
+                const rect = e.currentTarget.getBoundingClientRect();
+                if (rect.width <= 0) return;
+                const { width, t } = getWalkMinimapLayout();
+                const k = width / rect.width;
+                const p = minimapToWorld(t, (e.clientX - rect.left) * k, (e.clientY - rect.top) * k);
+                teleportWalker(p.x, p.z);
+              }}
+              className="block rounded-lg cursor-crosshair"
+            />
+          </div>
         )}
 
         {/* Компактная нижняя панель управления камерой и масштабом 3D (без backdrop-blur поверх WebGL) */}
         {!webglError && (
-          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 max-w-[calc(100%-16px)] bg-white border border-[#CBD5E1] rounded-lg shadow-sm px-1.5 py-1 flex flex-nowrap items-center justify-center gap-1 whitespace-nowrap">
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 max-w-[calc(100%-16px)] bg-white border border-[#CBD5E1] rounded-lg shadow-sm px-1 @[340px]:px-1.5 py-1 flex flex-nowrap items-center justify-center gap-0.5 @[340px]:gap-1 whitespace-nowrap">
             {/* Разные key: кнопки двух наборов не переиспользуют DOM-узлы друг друга */}
             {walkMode ? (
               <React.Fragment key="walk-controls">
@@ -1549,7 +2211,7 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
                   onPointerUp={() => releaseWalkKey('ArrowLeft')}
                   onPointerCancel={() => releaseWalkKey('ArrowLeft')}
                   onLostPointerCapture={() => releaseWalkKey('ArrowLeft')}
-                  className="p-1.5 rounded-md text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] active:bg-[#DBEAFE] transition-colors touch-none select-none"
+                  className="p-1 @[340px]:p-1.5 rounded-md text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] active:bg-[#DBEAFE] transition-colors touch-none select-none"
                 >
                   <CornerUpLeft className="w-4 h-4" />
                 </button>
@@ -1569,7 +2231,7 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
                   onPointerUp={() => releaseWalkKey('ArrowUp')}
                   onPointerCancel={() => releaseWalkKey('ArrowUp')}
                   onLostPointerCapture={() => releaseWalkKey('ArrowUp')}
-                  className="p-1.5 rounded-md text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] active:bg-[#DBEAFE] transition-colors touch-none select-none"
+                  className="p-1 @[340px]:p-1.5 rounded-md text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] active:bg-[#DBEAFE] transition-colors touch-none select-none"
                 >
                   <ArrowUp className="w-4 h-4" />
                 </button>
@@ -1589,7 +2251,7 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
                   onPointerUp={() => releaseWalkKey('ArrowDown')}
                   onPointerCancel={() => releaseWalkKey('ArrowDown')}
                   onLostPointerCapture={() => releaseWalkKey('ArrowDown')}
-                  className="p-1.5 rounded-md text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] active:bg-[#DBEAFE] transition-colors touch-none select-none"
+                  className="p-1 @[340px]:p-1.5 rounded-md text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] active:bg-[#DBEAFE] transition-colors touch-none select-none"
                 >
                   <ArrowDown className="w-4 h-4" />
                 </button>
@@ -1609,7 +2271,7 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
                   onPointerUp={() => releaseWalkKey('ArrowRight')}
                   onPointerCancel={() => releaseWalkKey('ArrowRight')}
                   onLostPointerCapture={() => releaseWalkKey('ArrowRight')}
-                  className="p-1.5 rounded-md text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] active:bg-[#DBEAFE] transition-colors touch-none select-none"
+                  className="p-1 @[340px]:p-1.5 rounded-md text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] active:bg-[#DBEAFE] transition-colors touch-none select-none"
                 >
                   <CornerUpRight className="w-4 h-4" />
                 </button>
@@ -1625,14 +2287,32 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
                       ? 'Стены и мебель останавливают. Нажмите, чтобы проходить сквозь них'
                       : 'Проход сквозь стены и мебель включён. Нажмите, чтобы выключить'
                   }
-                  className={`px-2 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                  className={`px-1.5 @[340px]:px-2 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                     walkCollide
                       ? 'text-[#334155] hover:bg-[#F1F5F9]'
                       : 'bg-[#0F172A] text-white'
                   }`}
                 >
                   <BrickWall className="w-3.5 h-3.5" />
-                  <span className="hidden @[460px]:inline">Сквозь стены</span>
+                  <span className="hidden @[560px]:inline">Сквозь стены</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWalkRuler(!walkRulerOn)}
+                  data-testid="walk-ruler-toggle"
+                  aria-pressed={walkRulerOn}
+                  aria-label="Линейка"
+                  title={
+                    walkRulerOn
+                      ? 'Линейка включена: кликните две точки. Нажмите, чтобы выключить (Esc)'
+                      : 'Линейка: измерить расстояние между двумя точками'
+                  }
+                  className={`px-1.5 @[340px]:px-2 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
+                    walkRulerOn ? 'bg-[#0F172A] text-white' : 'text-[#334155] hover:bg-[#F1F5F9]'
+                  }`}
+                >
+                  <Ruler className="w-3.5 h-3.5" />
+                  <span className="hidden @[560px]:inline">Линейка</span>
                 </button>
                 <button
                   type="button"
@@ -1640,10 +2320,10 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
                   data-testid="walk-mode-exit"
                   aria-label="Выйти из прогулки"
                   title="Выйти из прогулки (Esc)"
-                  className="px-2 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors bg-[#2563EB] text-white hover:bg-[#1D4ED8]"
+                  className="px-1.5 @[340px]:px-2 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors bg-[#2563EB] text-white hover:bg-[#1D4ED8]"
                 >
                   <LogOut className="w-3.5 h-3.5" />
-                  <span>Выйти</span>
+                  <span className="hidden @[340px]:inline">Выйти</span>
                 </button>
               </React.Fragment>
             ) : (
@@ -1660,7 +2340,7 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
                   }`}
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  <span className="hidden @[460px]:inline">Общий вид</span>
+                  <span className="hidden @[470px]:inline">Общий вид</span>
                 </button>
                 <button
                   type="button"
@@ -1674,21 +2354,7 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
                   }`}
                 >
                   <Compass className="w-3.5 h-3.5" />
-                  <span className="hidden @[460px]:inline">Сверху</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => applyCameraPreset('inside')}
-                  aria-label="Внутри"
-                  title="Внутри"
-                  className={`px-2 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
-                    activePreset === 'inside'
-                      ? 'bg-[#0F172A] text-white'
-                      : 'text-[#334155] hover:bg-[#F1F5F9]'
-                  }`}
-                >
-                  <Eye className="w-3.5 h-3.5" />
-                  <span className="hidden @[460px]:inline">Внутри</span>
+                  <span className="hidden @[470px]:inline">Сверху</span>
                 </button>
                 <button
                   type="button"
@@ -1699,15 +2365,16 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
                   className="px-2 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors text-[#334155] hover:bg-[#F1F5F9]"
                 >
                   <Footprints className="w-3.5 h-3.5" />
-                  <span className="hidden @[460px]:inline">Прогулка</span>
+                  <span className="hidden @[470px]:inline">Прогулка</span>
                 </button>
-                <div className="w-px h-4 bg-[#E2E8F0] mx-0.5 shrink-0" aria-hidden="true" />
+                {/* На очень узком 3D-виде кнопки зума скрыты: зум остаётся на колёсике / щипке */}
+                <div className="hidden @[300px]:block w-px h-4 bg-[#E2E8F0] mx-0.5 shrink-0" aria-hidden="true" />
                 <button
                   type="button"
                   onClick={() => zoomCameraBy(1.25)}
                   aria-label="Уменьшить масштаб 3D"
                   title="Отдалить 3D-камеру"
-                  className="p-1.5 rounded-md text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] transition-colors"
+                  className="hidden @[300px]:inline-flex p-1.5 rounded-md text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] transition-colors"
                 >
                   <ZoomOut className="w-4 h-4" />
                 </button>
@@ -1716,22 +2383,23 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
                   onClick={() => zoomCameraBy(0.8)}
                   aria-label="Увеличить масштаб 3D"
                   title="Приблизить 3D-камеру"
-                  className="p-1.5 rounded-md text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] transition-colors"
+                  className="hidden @[300px]:inline-flex p-1.5 rounded-md text-[#475569] hover:text-[#0F172A] hover:bg-[#F1F5F9] transition-colors"
                 >
                   <ZoomIn className="w-4 h-4" />
                 </button>
               </React.Fragment>
             )}
-            <div className="w-px h-4 bg-[#E2E8F0] mx-0.5 shrink-0" aria-hidden="true" />
+            {/* На очень узком 3D-виде PNG доступен только кнопкой «PNG 3D» в верхней панели */}
+            <div className="hidden @[300px]:block w-px h-4 bg-[#E2E8F0] mx-0.5 shrink-0" aria-hidden="true" />
             <button
               type="button"
               onClick={onRequestExportPng}
               aria-label="Сохранить PNG 3D-вида"
               title="Сохранить PNG 3D-вида"
-              className="px-2 py-1.5 text-xs font-medium rounded-md text-[#2563EB] hover:bg-[#EFF6FF] inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              className="hidden @[300px]:inline-flex px-2 py-1.5 text-xs font-medium rounded-md text-[#2563EB] hover:bg-[#EFF6FF] items-center gap-1.5 whitespace-nowrap transition-colors"
             >
               <Camera className="w-3.5 h-3.5" />
-              <span className="hidden @[460px]:inline">PNG</span>
+              <span className="hidden @[470px]:inline">PNG</span>
             </button>
           </div>
         )}
