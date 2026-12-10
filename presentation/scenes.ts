@@ -38,15 +38,18 @@ interface Stage {
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
-  /** Время с момента активации слайда, с */
+  /** Время с момента активации слайда, с (по часам, а не по кадрам) */
   elapsed: number;
+  startedAt: number;
   active: boolean;
+  /** Сцена скрыта под роликом «Наше решение» и не рисуется */
+  paused?: boolean;
   onActivate(): void;
   update(dt: number, t: number): void;
   resize(): void;
 }
 
-function createRenderer(canvas: HTMLCanvasElement): THREE.WebGLRenderer {
+export function createRenderer(canvas: HTMLCanvasElement): THREE.WebGLRenderer {
   const renderer = new THREE.WebGLRenderer({
     canvas,
     antialias: true,
@@ -63,8 +66,8 @@ function createRenderer(canvas: HTMLCanvasElement): THREE.WebGLRenderer {
   return renderer;
 }
 
-function addStudioLights(scene: THREE.Scene, span: number): THREE.DirectionalLight {
-  scene.add(new THREE.HemisphereLight(0xe6f0ff, 0x0b1f44, 1.15));
+export function addStudioLights(scene: THREE.Scene, span: number): THREE.DirectionalLight {
+  scene.add(new THREE.HemisphereLight(0xf4f8ff, 0x9aa9bc, 1.2));
   const key = new THREE.DirectionalLight(0xfff6e8, 2.1);
   key.position.set(span * 0.6, span * 1.1, span * 0.45);
   key.castShadow = true;
@@ -79,62 +82,48 @@ function addStudioLights(scene: THREE.Scene, span: number): THREE.DirectionalLig
   key.shadow.bias = -0.0004;
   key.shadow.normalBias = 0.02;
   scene.add(key);
-  const rim = new THREE.DirectionalLight(0x7fb2ff, 0.9);
+  const rim = new THREE.DirectionalLight(0xdbe8ff, 0.7);
   rim.position.set(-span, span * 0.5, -span * 0.8);
   scene.add(rim);
   return key;
 }
 
-/** Стеклянная подставка под модель: тёмно-синий диск со светящимся кантом */
+/** Расстояние, на котором сфера радиуса r целиком помещается в кадр с учётом пропорций */
+export function fitDistance(camera: THREE.PerspectiveCamera, r: number): number {
+  const vHalf = THREE.MathUtils.degToRad(camera.fov) / 2;
+  const hHalf = Math.atan(Math.tan(vHalf) * camera.aspect);
+  return r / Math.sin(Math.min(vHalf, hHalf));
+}
+
+/** Подставка под модель: светлый матовый диск с тонким акцентным кантом (светлая тема презентации) */
 function createGlassPlinth(radius: number): THREE.Group {
   const g = new THREE.Group();
   const disc = new THREE.Mesh(
-    new THREE.CylinderGeometry(radius, radius * 1.02, 0.18, 96),
-    new THREE.MeshPhysicalMaterial({
-      color: 0x0b2a5b,
-      roughness: 0.25,
-      metalness: 0.1,
-      transparent: true,
-      opacity: 0.55,
-      clearcoat: 1,
-      clearcoatRoughness: 0.2,
-    }),
+    new THREE.CylinderGeometry(radius, radius * 1.01, 0.18, 96),
+    new THREE.MeshStandardMaterial({ color: 0xd9e3ee, roughness: 0.85, metalness: 0 }),
   );
   disc.position.y = -0.11;
   disc.receiveShadow = true;
   g.add(disc);
   const top = new THREE.Mesh(
     new THREE.CircleGeometry(radius * 0.995, 96),
-    new THREE.MeshStandardMaterial({ color: 0x14386f, roughness: 0.55, metalness: 0.05 }),
+    new THREE.MeshStandardMaterial({ color: 0xeef3f8, roughness: 0.9, metalness: 0 }),
   );
   top.rotation.x = -Math.PI / 2;
   top.position.y = -0.018;
   top.receiveShadow = true;
   g.add(top);
   const ring = new THREE.Mesh(
-    new THREE.TorusGeometry(radius * 1.01, 0.035, 12, 160),
-    new THREE.MeshBasicMaterial({ color: 0x9cc8ff, transparent: true, opacity: 0.85 }),
+    new THREE.TorusGeometry(radius * 1.005, 0.025, 12, 160),
+    new THREE.MeshBasicMaterial({ color: 0x0b6ea8 }),
   );
   ring.rotation.x = Math.PI / 2;
   ring.position.y = -0.02;
   g.add(ring);
-  const halo = new THREE.Mesh(
-    new THREE.RingGeometry(radius * 1.04, radius * 1.22, 96),
-    new THREE.MeshBasicMaterial({
-      color: 0x5b8fd9,
-      transparent: true,
-      opacity: 0.12,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    }),
-  );
-  halo.rotation.x = -Math.PI / 2;
-  halo.position.y = -0.2;
-  g.add(halo);
   return g;
 }
 
-/** Убирает служебную плиту «земли» из группы этажа: в презентации фон — стекло */
+/** Убирает служебную плиту «земли» из группы этажа: в презентации модель стоит на подставке */
 function stripGround(group: THREE.Group, groundMaterial: THREE.Material): void {
   for (const child of [...group.children]) {
     if (child instanceof THREE.Mesh && child.material === groundMaterial) group.remove(child);
@@ -218,9 +207,10 @@ function createMallStage(canvas: HTMLCanvasElement, slideIndex: number): Stage {
     scene,
     camera,
     elapsed: 0,
+    startedAt: 0,
     active: false,
     onActivate() {
-      stage.elapsed = REDUCED_MOTION ? 99 : 0;
+      stage.startedAt = performance.now() - (REDUCED_MOTION ? 99_000 : 0);
     },
     update(_dt, t) {
       // Стены поднимаются волной, затем «приземляется» оборудование
@@ -235,10 +225,14 @@ function createMallStage(canvas: HTMLCanvasElement, slideIndex: number): Stage {
       });
       const az = -0.75 + t * 0.12 + azimuthOffset;
       const intro = easeInOut(t / 2.4);
-      const radius = span * (1.75 - 0.32 * intro);
-      const height = span * (1.35 - 0.55 * intro);
-      camera.position.set(Math.sin(az) * radius, height, Math.cos(az) * radius);
-      camera.lookAt(0, 0.6, 0);
+      const dist = fitDistance(camera, span * 0.6) * (1.3 - 0.3 * intro);
+      const elev = 1.05 - 0.45 * intro;
+      camera.position.set(
+        Math.sin(az) * Math.cos(elev) * dist,
+        Math.sin(elev) * dist,
+        Math.cos(az) * Math.cos(elev) * dist,
+      );
+      camera.lookAt(0, 0.2, 0);
       plinth.rotation.y = -t * 0.05;
     },
     resize() {
@@ -252,8 +246,8 @@ function createMallStage(canvas: HTMLCanvasElement, slideIndex: number): Stage {
 // Сцена 2. Квартира: план → распознавание (скан) → стены → 3D
 // ---------------------------------------------------------------------------
 
-const APT_W = 10;
-const APT_D = 7;
+export const APT_W = 10;
+export const APT_D = 7;
 
 function wall(id: string, x1: number, y1: number, x2: number, y2: number, t = 0.12): Wall {
   return { id, start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, thicknessMeters: t, heightMeters: 2.8 };
@@ -290,7 +284,7 @@ function item(
   };
 }
 
-/** Двухкомнатная квартира 10 × 7 м: гостиная, спальня, кухня, санузел */
+/** Офис с производством 10 × 7 м: опен-спейс, переговорная, серверная и цех */
 export function createApartmentFloor(): FloorData {
   const P = Math.PI;
   const walls: Wall[] = [
@@ -313,39 +307,313 @@ export function createApartmentFloor(): FloorData {
     opening('w-kitchen', 'south', 'window', 0.9, 1.0),
   ];
   const objects: FloorObject[] = [
-    // Гостиная
-    item('sofa', 3.0, 0.62),
-    item('coffee-table', 3.0, 1.85),
-    item('armchair', 1.0, 2.0),
-    item('tv-stand', 3.0, 4.18, P),
-    item('bookcase', 5.76, 1.6, P / 2),
-    // Кухня
-    item('kitchen-counter', 0.75, 6.57, P),
-    item('stove', 1.65, 6.57, P),
-    item('kitchen-sink', 2.35, 6.57, P),
-    item('home-fridge', 3.05, 6.55, P),
-    item('table', 1.7, 5.35, 0, { w: 1.2, d: 0.7 }),
-    item('chair', 1.4, 4.85),
-    item('chair', 2.0, 4.85),
-    // Санузел
-    item('bathtub', 4.5, 6.5, P),
-    item('toilet', 5.6, 5.5, P / 2),
-    item('washbasin', 3.95, 4.85),
-    item('washing-machine', 4.6, 4.86),
-    // Спальня
-    item('bed-double', 8.0, 1.2),
-    item('nightstand', 6.75, 0.33),
-    item('nightstand', 9.25, 0.33),
-    item('wardrobe', 8.6, 6.57, P),
-    item('desk', 9.57, 4.0, P / 2),
-    item('chair', 9.0, 4.0, -P / 2),
-    item('dresser', 6.31, 4.6, -P / 2),
+    // Опен-спейс: два ряда рабочих мест и шкаф с документами
+    ...[1.3, 2.6, 3.9].flatMap((x) => [item('desk', x, 0.8), item('desk', x, 2.4)]),
+    item('bookcase', 5.76, 3.5, P / 2),
+    // Переговорная: стол и экран на стене
+    item('table', 1.75, 5.8, 0, { w: 1.6, d: 0.9 }),
+    item('tv-stand', 0.35, 5.8, -P / 2),
+    // Цех: паллетный стеллаж у южной стены
+    item('pallet-rack', 7.6, 6.45, P, { d: 0.8 }),
   ];
   return { background: null, calibration: { metersPerUnit: 1 }, walls, openings, objects };
 }
 
+
+// ---------------------------------------------------------------------------
+// Офисное и производственное оборудование, которого нет в каталоге приложения:
+// серверные стойки, станки, верстак, офисные кресла и мониторы. Модели собраны
+// здесь, только для презентации, и не попадают в формат проекта.
+// ---------------------------------------------------------------------------
+
+export type OfficeKind = 'server-rack' | 'cnc' | 'lathe' | 'drill-press' | 'workbench' | 'office-chair' | 'monitor';
+
+export interface OfficeItem {
+  kind: OfficeKind;
+  x: number;
+  y: number;
+  rot: number;
+  w: number;
+  d: number;
+}
+
+const OFFICE_SIZE: Record<OfficeKind, { w: number; d: number; fill: string; stroke: string }> = {
+  'server-rack': { w: 0.58, d: 1.0, fill: '#CBD5E1', stroke: '#1F2937' },
+  cnc: { w: 2.0, d: 1.3, fill: '#DBEAFE', stroke: '#1E3A8A' },
+  lathe: { w: 2.4, d: 0.8, fill: '#D1E7DD', stroke: '#2F5D4E' },
+  'drill-press': { w: 0.6, d: 0.6, fill: '#D1E7DD', stroke: '#2F5D4E' },
+  workbench: { w: 1.6, d: 0.7, fill: '#F1E4D3', stroke: '#7C5A3A' },
+  'office-chair': { w: 0.58, d: 0.58, fill: '#E2E8F0', stroke: '#1F2937' },
+  monitor: { w: 0.6, d: 0.5, fill: '#1F2937', stroke: '#0F172A' },
+};
+
+function office(kind: OfficeKind, x: number, y: number, rot = 0): OfficeItem {
+  const s = OFFICE_SIZE[kind];
+  return { kind, x, y, rot, w: s.w, d: s.d };
+}
+
+export function createOfficeEquipment(): OfficeItem[] {
+  const P = Math.PI;
+  return [
+    // Опен-спейс: мониторы и кресла у шести рабочих мест
+    ...[1.3, 2.6, 3.9].flatMap((x) => [
+      office('monitor', x, 0.8),
+      office('office-chair', x, 1.45, P),
+      office('monitor', x, 2.4),
+      office('office-chair', x, 3.05, P),
+    ]),
+    // Переговорная: кресла вокруг стола
+    office('office-chair', 1.3, 4.95),
+    office('office-chair', 2.1, 4.95),
+    office('office-chair', 1.3, 6.55, P),
+    office('office-chair', 2.1, 6.55, P),
+    office('office-chair', 2.95, 5.8, P / 2),
+    // Серверная: ряд стоек вдоль южной стены, лицом к двери
+    ...[3.88, 4.47, 5.06, 5.65].map((x) => office('server-rack', x, 6.35, P)),
+    // Цех: фрезерный станок с ЧПУ, токарный, сверлильный и верстак
+    office('cnc', 8.3, 1.05),
+    office('lathe', 8.2, 3.2),
+    office('drill-press', 6.6, 4.6, -P / 2),
+    office('workbench', 9.5, 5.0, P / 2),
+    office('office-chair', 8.95, 5.0, -P / 2),
+  ];
+}
+
+export interface OfficeMaterials {
+  rackBody: THREE.MeshStandardMaterial;
+  rackUnit: THREE.MeshStandardMaterial;
+  ledGreen: THREE.MeshStandardMaterial;
+  ledBlue: THREE.MeshStandardMaterial;
+  machineGrey: THREE.MeshStandardMaterial;
+  machineBlue: THREE.MeshStandardMaterial;
+  machineGreen: THREE.MeshStandardMaterial;
+  steel: THREE.MeshStandardMaterial;
+  dark: THREE.MeshStandardMaterial;
+  wood: THREE.MeshStandardMaterial;
+  fabric: THREE.MeshStandardMaterial;
+  glass: THREE.MeshStandardMaterial;
+  screen: THREE.MeshStandardMaterial;
+  red: THREE.MeshStandardMaterial;
+  amber: THREE.MeshStandardMaterial;
+}
+
+export function createOfficeMaterials(): OfficeMaterials {
+  const std = (color: number, roughness = 0.55, metalness = 0.1) =>
+    new THREE.MeshStandardMaterial({ color, roughness, metalness });
+  const glow = (color: number) =>
+    new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 1.4, roughness: 0.4 });
+  return {
+    rackBody: std(0x1f2937, 0.42, 0.55),
+    rackUnit: std(0x374151, 0.5, 0.4),
+    ledGreen: glow(0x22c55e),
+    ledBlue: glow(0x3b82f6),
+    machineGrey: std(0x9ca3af, 0.45, 0.35),
+    machineBlue: std(0x1e3a8a, 0.5, 0.2),
+    machineGreen: std(0x3f6f5e, 0.55, 0.2),
+    steel: std(0x64748b, 0.3, 0.8),
+    dark: std(0x1f2937, 0.6, 0.2),
+    wood: std(0xa67c52, 0.68, 0.05),
+    fabric: std(0x334155, 0.9, 0),
+    glass: new THREE.MeshStandardMaterial({
+      color: 0xbfdbfe,
+      roughness: 0.1,
+      metalness: 0.1,
+      transparent: true,
+      opacity: 0.45,
+    }),
+    screen: new THREE.MeshStandardMaterial({
+      color: 0x0f172a,
+      emissive: 0x1e40af,
+      emissiveIntensity: 0.55,
+      roughness: 0.25,
+    }),
+    red: glow(0xef4444),
+    amber: glow(0xf59e0b),
+  };
+}
+
+/** Собирает модель оборудования: опора на y = 0, «лицо» смотрит в +Z (как у моделей каталога) */
+export function buildOfficeGroup(it: OfficeItem, m: OfficeMaterials, shadowMat: THREE.Material): THREE.Group {
+  const g = new THREE.Group();
+  const box = (w: number, h: number, d: number, x: number, y: number, z: number, mat: THREE.Material) => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+    mesh.position.set(x, y, z);
+    mesh.castShadow = !(mat as THREE.MeshStandardMaterial).transparent;
+    mesh.receiveShadow = true;
+    g.add(mesh);
+    return mesh;
+  };
+  const cyl = (r: number, len: number, x: number, y: number, z: number, mat: THREE.Material, axis: 'x' | 'y' = 'y') => {
+    const mesh = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 20), mat);
+    mesh.position.set(x, y, z);
+    if (axis === 'x') mesh.rotation.z = Math.PI / 2;
+    mesh.castShadow = true;
+    g.add(mesh);
+    return mesh;
+  };
+  const { w: W, d: D } = it;
+  if (it.kind !== 'monitor') {
+    const shadow = new THREE.Mesh(new THREE.PlaneGeometry(W * 1.06, D * 1.06), shadowMat);
+    shadow.rotation.x = -Math.PI / 2;
+    shadow.position.y = 0.012;
+    g.add(shadow);
+  }
+
+  switch (it.kind) {
+    case 'server-rack': {
+      const H = 2.0;
+      box(W, H, D, 0, H / 2, 0, m.rackBody);
+      box(W - 0.06, 0.05, D - 0.06, 0, H + 0.025, 0, m.rackUnit);
+      for (let i = 0; i < 9; i++) {
+        const y = 0.22 + i * 0.19;
+        box(W - 0.1, 0.13, 0.012, 0, y, D / 2 + 0.006, m.rackUnit);
+        box(0.03, 0.02, 0.01, W / 2 - 0.1, y + 0.03, D / 2 + 0.014, i % 3 === 1 ? m.ledBlue : m.ledGreen);
+        box(0.03, 0.02, 0.01, W / 2 - 0.15, y + 0.03, D / 2 + 0.014, m.ledGreen);
+      }
+      break;
+    }
+    case 'cnc': {
+      const baseH = 0.35;
+      const bodyH = 1.45;
+      box(W, baseH, D, 0, baseH / 2, 0, m.dark);
+      box(W * 0.96, bodyH, D * 0.9, 0, baseH + bodyH / 2, 0, m.machineGrey);
+      const fz = (D * 0.9) / 2 + 0.008;
+      box(W * 0.3, bodyH * 0.8, 0.016, -W * 0.3, baseH + bodyH * 0.45, fz, m.machineBlue);
+      box(W * 0.3, bodyH * 0.8, 0.016, W * 0.02, baseH + bodyH * 0.45, fz, m.machineBlue);
+      box(W * 0.2, bodyH * 0.38, 0.02, -W * 0.3, baseH + bodyH * 0.55, fz + 0.004, m.glass);
+      box(W * 0.2, bodyH * 0.38, 0.02, W * 0.02, baseH + bodyH * 0.55, fz + 0.004, m.glass);
+      // Пульт управления с экраном
+      box(0.36, 0.52, 0.12, W * 0.36, baseH + bodyH * 0.62, fz + 0.06, m.dark);
+      box(0.28, 0.2, 0.01, W * 0.36, baseH + bodyH * 0.7, fz + 0.125, m.screen);
+      // Сигнальная колонна
+      const tx = W * 0.4;
+      const tz = -D * 0.3;
+      cyl(0.02, 0.2, tx, baseH + bodyH + 0.1, tz, m.steel);
+      cyl(0.045, 0.07, tx, baseH + bodyH + 0.24, tz, m.ledGreen);
+      cyl(0.045, 0.07, tx, baseH + bodyH + 0.31, tz, m.amber);
+      cyl(0.045, 0.07, tx, baseH + bodyH + 0.38, tz, m.red);
+      break;
+    }
+    case 'lathe': {
+      // Две тумбы, станина, передняя и задняя бабки, суппорт, патрон
+      for (const sx of [-1, 1]) box(0.55, 0.8, D * 0.85, sx * (W / 2 - 0.32), 0.4, 0, m.machineGreen);
+      box(W, 0.12, D * 0.55, 0, 0.86, 0, m.dark);
+      box(W * 0.9, 0.06, 0.18, 0.05, 0.95, 0.02, m.steel);
+      box(0.6, 0.5, D * 0.8, -W / 2 + 0.32, 1.17, 0, m.machineGreen);
+      cyl(0.16, 0.12, -W / 2 + 0.68, 1.15, 0, m.steel, 'x');
+      cyl(0.03, 0.9, -W / 2 + 1.15, 1.15, 0, m.steel, 'x');
+      box(0.3, 0.3, 0.34, W / 2 - 0.4, 1.13, 0, m.machineGreen);
+      box(0.36, 0.14, D * 0.62, 0.05, 1.05, 0.05, m.machineGreen);
+      box(0.12, 0.1, 0.12, 0.05, 1.17, 0.12, m.dark);
+      box(W, 0.45, 0.025, 0, 1.15, -D / 2 + 0.02, m.machineGrey);
+      break;
+    }
+    case 'drill-press': {
+      box(W * 0.9, 0.08, D * 0.9, 0, 0.04, 0, m.machineGreen);
+      cyl(0.05, 1.55, 0, 0.85, -D * 0.25, m.steel);
+      box(W * 0.6, 0.04, D * 0.5, 0, 0.75, D * 0.05, m.steel);
+      box(0.3, 0.32, 0.45, 0, 1.45, -D * 0.05, m.machineGreen);
+      cyl(0.11, 0.22, 0, 1.68, -D * 0.25, m.machineGreen);
+      cyl(0.015, 0.2, 0, 1.2, D * 0.08, m.steel);
+      box(0.3, 0.02, 0.02, 0.18, 1.4, D * 0.2, m.steel);
+      break;
+    }
+    case 'workbench': {
+      const H = 0.9;
+      box(W, 0.05, D, 0, H - 0.025, 0, m.wood);
+      for (const sx of [-1, 1])
+        for (const sz of [-1, 1]) box(0.05, H - 0.05, 0.05, sx * (W / 2 - 0.05), (H - 0.05) / 2, sz * (D / 2 - 0.05), m.steel);
+      box(W - 0.1, 0.03, D - 0.1, 0, 0.2, 0, m.steel);
+      // Перфопанель с инструментом и тиски
+      box(W, 0.7, 0.03, 0, H + 0.4, -D / 2 + 0.015, m.machineGrey);
+      for (let i = 0; i < 6; i++) box(0.05, 0.22, 0.03, -W / 2 + 0.25 + i * 0.22, H + 0.42, -D / 2 + 0.045, i % 2 ? m.red : m.dark);
+      box(0.22, 0.12, 0.18, W / 2 - 0.2, H + 0.06, D / 2 - 0.12, m.machineBlue);
+      break;
+    }
+    case 'office-chair': {
+      for (let i = 0; i < 5; i++) {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.27, 0.035, 0.05), m.dark);
+        const a = (i / 5) * Math.PI * 2;
+        leg.position.set(Math.cos(a) * 0.13, 0.05, Math.sin(a) * 0.13);
+        leg.rotation.y = -a;
+        leg.castShadow = true;
+        g.add(leg);
+      }
+      cyl(0.025, 0.32, 0, 0.25, 0, m.steel);
+      box(0.5, 0.08, 0.48, 0, 0.46, 0.02, m.fabric);
+      box(0.46, 0.55, 0.07, 0, 0.8, -0.22, m.fabric);
+      box(0.06, 0.24, 0.05, 0, 0.56, -0.22, m.dark);
+      for (const sx of [-1, 1]) box(0.05, 0.03, 0.28, sx * 0.25, 0.66, 0.02, m.dark);
+      break;
+    }
+    case 'monitor': {
+      const top = 0.75; // высота столешницы письменного стола
+      box(0.22, 0.012, 0.16, 0, top + 0.006, -0.1, m.dark);
+      box(0.04, 0.24, 0.03, 0, top + 0.13, -0.12, m.dark);
+      box(0.6, 0.36, 0.025, 0, top + 0.42, -0.09, m.dark);
+      box(0.56, 0.32, 0.005, 0, top + 0.42, -0.075, m.screen);
+      box(0.44, 0.015, 0.14, 0, top + 0.008, 0.12, m.machineGrey);
+      break;
+    }
+  }
+  return g;
+}
+
+/** Условное обозначение оборудования на 2D-плане (вид сверху) */
+export function drawOfficeSymbol(ctx: CanvasRenderingContext2D, it: OfficeItem, pxPerM: number): void {
+  const s = OFFICE_SIZE[it.kind];
+  const w = it.w * pxPerM;
+  const d = it.d * pxPerM;
+  ctx.fillStyle = s.fill;
+  ctx.strokeStyle = s.stroke;
+  ctx.lineWidth = 2;
+  if (it.kind === 'monitor') {
+    ctx.fillRect(-w / 2, -d * 0.3, w, d * 0.12);
+    return;
+  }
+  if (it.kind === 'office-chair') {
+    ctx.beginPath();
+    ctx.arc(0, 0, w * 0.42, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = s.stroke;
+    ctx.fillRect(-w * 0.36, -d * 0.48, w * 0.72, d * 0.14);
+    return;
+  }
+  ctx.fillRect(-w / 2, -d / 2, w, d);
+  ctx.strokeRect(-w / 2, -d / 2, w, d);
+  ctx.beginPath();
+  if (it.kind === 'server-rack') {
+    for (let i = 1; i < 5; i++) {
+      ctx.moveTo(-w / 2 + 4, -d / 2 + (d * i) / 5);
+      ctx.lineTo(w / 2 - 4, -d / 2 + (d * i) / 5);
+    }
+  } else if (it.kind === 'cnc') {
+    ctx.rect(-w * 0.36, -d * 0.3, w * 0.5, d * 0.6);
+    ctx.moveTo(w * 0.28, -d * 0.2);
+    ctx.lineTo(w * 0.28, d * 0.2);
+  } else if (it.kind === 'lathe') {
+    ctx.moveTo(-w / 2 + 0.6 * pxPerM, 0);
+    ctx.lineTo(w / 2 - 0.25 * pxPerM, 0);
+    ctx.moveTo(-w / 2 + 0.75 * pxPerM, 0);
+    ctx.arc(-w / 2 + 0.68 * pxPerM, 0, 0.08 * pxPerM, 0, Math.PI * 2);
+  } else if (it.kind === 'drill-press') {
+    ctx.moveTo(w * 0.2, 0);
+    ctx.arc(0, 0, w * 0.2, 0, Math.PI * 2);
+  } else if (it.kind === 'workbench') {
+    ctx.moveTo(-w / 2, -d / 2 + 6);
+    ctx.lineTo(w / 2, -d / 2 + 6);
+  }
+  ctx.stroke();
+}
+
 /** Рисует 2D-план квартиры (стены и условные обозначения проекта) в canvas-текстуру */
-function createPlanTexture(floor: FloorData, pxPerM: number, margin: number): THREE.CanvasTexture {
+function createPlanTexture(
+  floor: FloorData,
+  equipment: OfficeItem[],
+  pxPerM: number,
+  margin: number,
+): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = Math.round((APT_W + margin * 2) * pxPerM);
   canvas.height = Math.round((APT_D + margin * 2) * pxPerM);
@@ -380,6 +648,13 @@ function createPlanTexture(floor: FloorData, pxPerM: number, margin: number): TH
       accent: spec.modelColor,
       lineWidth: 2,
     });
+    ctx.restore();
+  }
+  for (const it of equipment) {
+    ctx.save();
+    ctx.translate(toPx(it.x), toPx(it.y));
+    ctx.rotate(it.rot);
+    drawOfficeSymbol(ctx, it, pxPerM);
     ctx.restore();
   }
   // Стены
@@ -479,6 +754,16 @@ function createApartmentStage(canvas: HTMLCanvasElement, slideIndex: number): St
     true,
   );
   stripGround(group, archMats.baseGround);
+  // Оборудование вне каталога: стойки, станки, кресла, мониторы
+  const equipment = createOfficeEquipment();
+  const officeMats = createOfficeMaterials();
+  for (const it of equipment) {
+    const g = buildOfficeGroup(it, officeMats, furnMats.shadowDisc);
+    g.position.set(it.x - bounds.centerX, 0, it.y - bounds.centerZ);
+    g.rotation.y = -it.rot;
+    group.add(g);
+    furnitureGroups.push(g);
+  }
   scene.add(group);
   addStudioLights(scene, 9);
   const plinth = createGlassPlinth(7.4);
@@ -486,7 +771,7 @@ function createApartmentStage(canvas: HTMLCanvasElement, slideIndex: number): St
 
   // Плоскость с 2D-планом (подложка PDF), лежит на полу
   const margin = 0.9;
-  const planTex = createPlanTexture(floor, 120, margin);
+  const planTex = createPlanTexture(floor, equipment, 120, margin);
   const planMat = new THREE.MeshBasicMaterial({ map: planTex, transparent: true, opacity: 1, depthWrite: false });
   const plan = new THREE.Mesh(new THREE.PlaneGeometry(APT_W + margin * 2, APT_D + margin * 2), planMat);
   plan.rotation.x = -Math.PI / 2;
@@ -515,7 +800,12 @@ function createApartmentStage(canvas: HTMLCanvasElement, slideIndex: number): St
 
   // Подсветка «предварительного распознавания»: синие линии по осям стен
   const proposal = new THREE.Group();
-  const proposalMat = new THREE.MeshBasicMaterial({ color: 0x3b82f6, transparent: true, opacity: 0 });
+  const proposalMat = new THREE.MeshBasicMaterial({
+    color: 0x3b82f6,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+  });
   for (const w of floor.walls) {
     const dx = w.end.x - w.start.x;
     const dy = w.end.y - w.start.y;
@@ -534,7 +824,7 @@ function createApartmentStage(canvas: HTMLCanvasElement, slideIndex: number): St
 
   // Порядок появления стен — по мере прохода луча (по левому краю стены)
   const wallMinX = floor.walls.map((w) => Math.min(w.start.x, w.end.x));
-  const furnX = floor.objects.map((o) => o.position.x);
+  const furnX = [...floor.objects.map((o) => o.position.x), ...equipment.map((o) => o.x)];
 
   let azimuthOffset = 0;
   attachDragRotate(canvas, (dx) => (azimuthOffset += dx * 0.006));
@@ -546,9 +836,10 @@ function createApartmentStage(canvas: HTMLCanvasElement, slideIndex: number): St
     scene,
     camera,
     elapsed: 0,
+    startedAt: 0,
     active: false,
     onActivate() {
-      stage.elapsed = REDUCED_MOTION ? 99 : 0;
+      stage.startedAt = performance.now() - (REDUCED_MOTION ? 99_000 : 0);
       lastPhase = -1;
     },
     update(_dt, t) {
@@ -561,6 +852,7 @@ function createApartmentStage(canvas: HTMLCanvasElement, slideIndex: number): St
       const scanT = clamp01((t - 2.8) / 2.6);
       const scanX = -margin + scanT * (APT_W + margin * 2);
       const scanOn = t > 2.8 && t < 5.6;
+      scan.visible = scanWall.visible = scanOn || scanMat.opacity > 0.01;
       scanMat.opacity = scanOn ? 0.75 : Math.max(0, scanMat.opacity - 0.05);
       scanWallMat.opacity = scanOn ? 0.18 : Math.max(0, scanWallMat.opacity - 0.02);
       scan.position.x = scanX - bounds.centerX;
@@ -582,17 +874,26 @@ function createApartmentStage(canvas: HTMLCanvasElement, slideIndex: number): St
       // Проверка человеком: синие оси стен вспыхивают и гаснут
       const reviewK = t < 5.0 ? 0 : t < 5.6 ? (t - 5.0) / 0.6 : t < 6.6 ? 1 : 1 - (t - 6.6) / 0.8;
       proposalMat.opacity = clamp01(reviewK) * 0.95;
+      proposal.visible = proposalMat.opacity > 0.01;
       // План бледнеет, когда появляется 3D
       planMat.opacity = 1 - clamp01((t - 6.4) / 1.2) * 0.82;
 
-      // Камера: сверху (план) → наклон в перспективу → облёт
+      // Камера: строго сверху (весь лист в кадре) → наклон в перспективу → облёт
       const tilt = easeInOut((t - 4.6) / 2.6);
-      const az = 0.0 + tilt * -0.65 + Math.max(0, t - 7.2) * 0.1 + azimuthOffset;
-      const radius = 9.5 + tilt * 5.5;
-      const height = 15.5 - tilt * 6.2;
-      // При tilt = 0 камера смотрит строго сверху; малый сдвиг по Z держит «север» плана наверху
-      camera.position.set(Math.sin(az) * radius * tilt, height, Math.cos(az) * radius * tilt + 0.01);
-      camera.lookAt(0, tilt * 0.5, 0);
+      const vHalf = THREE.MathUtils.degToRad(camera.fov) / 2;
+      const tanV = Math.tan(vHalf);
+      const tanH = tanV * camera.aspect;
+      const topDist = Math.max((APT_D / 2 + margin) / tanV, (APT_W / 2 + margin) / tanH) * 1.14;
+      const orbitDist = fitDistance(camera, 6.4);
+      const dist = topDist + (orbitDist - topDist) * tilt;
+      const elev = Math.PI / 2 - 0.0005 - tilt * (Math.PI / 2 - 0.86);
+      const az = tilt * -0.6 + Math.max(0, t - 7.2) * 0.1 + azimuthOffset * tilt;
+      camera.position.set(
+        Math.sin(az) * Math.cos(elev) * dist,
+        Math.sin(elev) * dist,
+        Math.cos(az) * Math.cos(elev) * dist,
+      );
+      camera.lookAt(0, tilt * 0.4, 0);
       plinth.visible = t > 4.6;
       plinth.scale.setScalar(Math.max(0.001, easeOutCubic((t - 4.6) / 1.4)));
     },
@@ -658,9 +959,10 @@ function createCatalogStage(canvas: HTMLCanvasElement, slideIndex: number, capti
     scene,
     camera,
     elapsed: 0,
+    startedAt: 0,
     active: false,
     onActivate() {
-      stage.elapsed = REDUCED_MOTION ? 99 : 0;
+      stage.startedAt = performance.now() - (REDUCED_MOTION ? 99_000 : 0);
     },
     update(dt, t) {
       spin += dt * (REDUCED_MOTION ? 0 : 0.085) + dragVel;
@@ -689,10 +991,12 @@ function createCatalogStage(canvas: HTMLCanvasElement, slideIndex: number, capti
         void caption.offsetWidth;
         caption.classList.add('cap-swap');
       }
+      // Вид на всё кольцо сверху-спереди; ближний сектор крупнее
       const intro = easeInOut(t / 2.2);
-      const dist = R + 7.5 - intro * 1.6;
-      camera.position.set(0, 2.6 + (1 - intro) * 3, dist);
-      camera.lookAt(0, 0.9, R - 2.2);
+      const dist = fitDistance(camera, R + 1.8) * (0.64 + (1 - intro) * 0.3);
+      const elev = 0.44 - intro * 0.1;
+      camera.position.set(0, Math.sin(elev) * dist, Math.cos(elev) * dist);
+      camera.lookAt(0, 0.5, R * 0.42);
       plinth.rotation.y = -spin * 0.3;
     },
     resize() {
@@ -708,48 +1012,95 @@ function createCatalogStage(canvas: HTMLCanvasElement, slideIndex: number, capti
 
 function init(): void {
   const stages: Stage[] = [];
+  const pending = new Map<number, () => void>();
+
+  // Сцены строятся лениво: сначала — для активного слайда, остальные — в фоне по одной,
+  // чтобы первый кадр презентации не ждал сборки всех моделей
   document.querySelectorAll<HTMLCanvasElement>('canvas[data-scene]').forEach((canvas) => {
     const slide = canvas.closest<HTMLElement>('[data-slide]');
     const slideIndex = Number(slide?.dataset.slide ?? -1);
-    try {
-      const kind = canvas.dataset.scene;
-      const stage =
-        kind === 'mall'
-          ? createMallStage(canvas, slideIndex)
-          : kind === 'apartment'
-            ? createApartmentStage(canvas, slideIndex)
-            : createCatalogStage(canvas, slideIndex, document.querySelector('[data-catalog-caption]'));
-      stage.resize();
-      stages.push(stage);
-      new ResizeObserver(() => stage.resize()).observe(canvas);
-    } catch (err) {
-      console.warn('RoomForge: 3D-сцена недоступна', err);
-      canvas.closest('.scene-frame')?.classList.add('no-webgl');
-    }
+    pending.set(slideIndex, () => {
+      try {
+        const kind = canvas.dataset.scene;
+        const stage =
+          kind === 'mall'
+            ? createMallStage(canvas, slideIndex)
+            : kind === 'apartment'
+              ? createApartmentStage(canvas, slideIndex)
+              : createCatalogStage(canvas, slideIndex, document.querySelector('[data-catalog-caption]'));
+        stage.resize();
+        stages.push(stage);
+        new ResizeObserver(() => stage.resize()).observe(canvas);
+      } catch (err) {
+        console.warn('RoomForge: 3D-сцена недоступна', err);
+        canvas.closest('.scene-frame')?.classList.add('no-webgl');
+      }
+    });
   });
+  const ensure = (index: number) => {
+    const build = pending.get(index);
+    if (!build) return;
+    pending.delete(index);
+    build();
+  };
 
-  const activate = (index: number) => {
+  let activeIndex = Number(document.body.dataset.activeSlide ?? 0);
+  const applyActive = (index: number) => {
     for (const s of stages) {
       const on = s.slideIndex === index;
       if (on && !s.active) s.onActivate();
       s.active = on;
     }
   };
+  const activate = (index: number) => {
+    activeIndex = index;
+    applyActive(index);
+    if (pending.has(index)) {
+      // Сборку откладываем на пару кадров: сначала браузер покажет слайд и начнёт анимацию
+      window.setTimeout(() => {
+        ensure(index);
+        if (activeIndex === index) applyActive(index);
+      }, 90);
+    }
+  };
   window.addEventListener('slidechange', (e) => activate((e as CustomEvent).detail.index));
   window.addEventListener('stage-resize', () => stages.forEach((s) => s.resize()));
+  // «Наше решение»: пока идёт ролик шага, 3D-заставка не рисуется; при возврате к описанию — проигрывается заново
+  window.addEventListener('solution-step', (e) => {
+    const step = (e as CustomEvent).detail?.step ?? 0;
+    const frame = document.querySelector('canvas[data-scene="apartment"]');
+    const idx = Number(frame?.closest<HTMLElement>('[data-slide]')?.dataset.slide ?? -1);
+    for (const s of stages) {
+      if (s.slideIndex !== idx) continue;
+      const wasPaused = !!s.paused;
+      s.paused = step > 0;
+      if (wasPaused && !s.paused) s.onActivate();
+    }
+  });
   window.addEventListener('scene-replay', (e) => {
     const idx = (e as CustomEvent).detail?.index;
     for (const s of stages) if (s.slideIndex === idx) s.onActivate();
   });
-  activate(Number(document.body.dataset.activeSlide ?? 0));
+  activate(activeIndex);
+
+  // Прогрев остальных сцен после первых кадров
+  const warmNext = () => {
+    const next = [...pending.keys()].sort((a, b) => Math.abs(a - activeIndex) - Math.abs(b - activeIndex))[0];
+    if (next === undefined) return;
+    ensure(next);
+    const s = stages.find((x) => x.slideIndex === next);
+    if (s) s.renderer.compile(s.scene, s.camera);
+    window.setTimeout(warmNext, 600);
+  };
+  window.setTimeout(warmNext, 1500);
 
   let last = performance.now();
   const loop = (now: number) => {
     const dt = Math.min(0.05, (now - last) / 1000);
     last = now;
     for (const s of stages) {
-      if (!s.active) continue;
-      s.elapsed += dt;
+      if (!s.active || s.paused) continue;
+      s.elapsed = (now - s.startedAt) / 1000;
       s.update(dt, s.elapsed);
       s.renderer.render(s.scene, s.camera);
     }
@@ -758,5 +1109,7 @@ function init(): void {
   requestAnimationFrame(loop);
 }
 
-if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
-else init();
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
+}

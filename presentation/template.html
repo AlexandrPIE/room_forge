@@ -1,0 +1,621 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>RoomForge — презентация проекта</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+<style>
+:root {
+  --ink: #0f1b2d;          /* основной текст */
+  --muted: #5b6b80;        /* второстепенный текст */
+  --accent: #0b6ea8;       /* единственный акцент */
+  --accent-soft: #dceaf4;  /* подсветка колонки / активного шага */
+  --panel: #eef3f8;        /* плашки */
+  --line: #dbe3ec;         /* линии */
+  --bg: #ffffff;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --font: "Manrope", "SF Pro Display", -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif;
+  --mono: "IBM Plex Mono", "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; overflow: hidden; background: #1c2330; }
+body { font-family: var(--font); color: var(--ink); -webkit-font-smoothing: antialiased; }
+
+/* ---------- Сцена 1920×1080, масштабируется под окно ---------- */
+.stage { position: fixed; left: 50%; top: 50%; width: 1920px; height: 1080px; transform-origin: 50% 50%;
+  transform: translate(-50%, -50%) scale(var(--s, 1)); background: var(--bg); overflow: hidden; }
+.slide { position: absolute; inset: 0; padding: 92px 110px 120px; display: flex; flex-direction: column;
+  opacity: 0; pointer-events: none; transform: translateX(40px); transition: opacity 0.6s var(--ease), transform 0.7s var(--ease); }
+.slide.past { transform: translateX(-40px); }
+.slide.active { opacity: 1; transform: none; pointer-events: auto; }
+.rv { opacity: 0; transform: translateY(18px); transition: opacity 0.6s var(--ease), transform 0.7s var(--ease);
+  transition-delay: calc(var(--i, 0) * 80ms + 200ms); }
+.slide.active .rv { opacity: 1; transform: none; }
+
+/* ---------- Типографика ---------- */
+h2.title { font-size: 68px; line-height: 1.05; font-weight: 800; letter-spacing: -0.025em; }
+.sub { font-size: 30px; color: var(--muted); margin-top: 14px; font-weight: 500; }
+.kicker { font-size: 22px; font-weight: 800; color: var(--muted); letter-spacing: 0.08em; text-transform: uppercase; }
+.mono { font-family: var(--mono); }
+.muted { color: var(--muted); }
+
+/* ---------- Шапка и навигация ---------- */
+.mark { position: absolute; right: 110px; top: 92px; z-index: 5; display: flex; align-items: center; gap: 12px; font-weight: 800; font-size: 24px; color: var(--accent); }
+.mark svg { width: 40px; height: 40px; }
+.pageno { position: absolute; left: 40px; bottom: 34px; font-size: 22px; color: var(--muted); font-family: var(--mono); z-index: 5; }
+.controls { position: absolute; left: 50%; bottom: 30px; transform: translateX(-50%); display: flex; align-items: center; gap: 16px; z-index: 6; opacity: 0.35; transition: opacity 0.3s; }
+.controls:hover { opacity: 1; }
+.btn { width: 44px; height: 44px; border-radius: 50%; border: 1px solid var(--line); background: #fff; color: var(--ink); display: grid; place-items: center; cursor: pointer; }
+.btn svg { width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.dots { display: flex; gap: 8px; }
+.dots button { width: 10px; height: 10px; border-radius: 999px; border: 0; background: var(--line); cursor: pointer; transition: width 0.4s var(--ease), background 0.3s; }
+.dots button.on { width: 32px; background: var(--accent); }
+
+/* ---------- 3D-рамки ---------- */
+.scene-frame { position: relative; border-radius: 24px; background: var(--panel); overflow: hidden; }
+.scene-frame canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+.scene-frame .fallback { position: absolute; inset: 0; display: none; place-items: center; color: var(--muted); font-size: 24px; }
+.scene-frame.no-webgl .fallback { display: grid; }
+.label { position: absolute; z-index: 2; padding: 10px 16px; border-radius: 12px; background: #fff; font-size: 20px; font-weight: 700; color: var(--ink); pointer-events: none; }
+.label .k { color: var(--accent); font-family: var(--mono); font-weight: 600; }
+.drag-hint { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%); font-size: 17px; color: var(--muted); pointer-events: none; z-index: 2; }
+
+/* ---------- 1. Вступление ---------- */
+.s-intro { display: grid; grid-template-columns: 760px 1fr; gap: 60px; flex: 1; min-height: 0; margin-top: 20px; }
+.s-intro > * { min-height: 0; }
+.s-intro .left { display: flex; flex-direction: column; justify-content: center; gap: 30px; }
+.hero { font-size: 128px; line-height: 0.95; font-weight: 800; letter-spacing: -0.045em; }
+.hero span { color: var(--accent); }
+.tagline { font-size: 36px; line-height: 1.3; font-weight: 600; }
+.byline { font-size: 24px; line-height: 1.6; color: var(--muted); border-top: 2px solid var(--line); padding-top: 26px; }
+.byline b { color: var(--ink); font-weight: 700; }
+
+/* ---------- 2. Проблема ---------- */
+.s-prob { display: grid; grid-template-columns: 1fr 1fr; gap: 70px; margin-top: 60px; flex: 1; min-height: 0; align-items: center; }
+.problem { font-size: 46px; line-height: 1.25; font-weight: 800; letter-spacing: -0.015em; }
+.problem em { font-style: normal; color: var(--accent); }
+.why { list-style: none; margin-top: 40px; display: flex; flex-direction: column; gap: 18px; }
+.why li { font-size: 28px; line-height: 1.35; padding-left: 40px; position: relative; }
+.why li::before { content: "—"; position: absolute; left: 0; color: var(--accent); font-weight: 800; }
+.stats { display: flex; flex-direction: column; gap: 22px; }
+.stat { display: grid; grid-template-columns: 230px 1fr; align-items: center; gap: 28px; padding: 26px 34px; border-radius: 22px; background: var(--panel); }
+.stat .v { font-size: 76px; font-weight: 800; color: var(--accent); letter-spacing: -0.03em; font-variant-numeric: tabular-nums; }
+.stat .v small { font-size: 40px; }
+.stat .l { font-size: 27px; line-height: 1.3; font-weight: 600; }
+.stats .src { font-size: 21px; color: var(--muted); }
+
+/* ---------- 3. Таблица аналогов ---------- */
+.cmp { width: 100%; border-collapse: collapse; margin-top: 46px; table-layout: fixed; }
+.cmp th, .cmp td { border-bottom: 2px solid var(--line); text-align: center; vertical-align: middle; }
+.cmp thead th { background: var(--panel); font-size: 27px; font-weight: 800; padding: 26px 10px; line-height: 1.2; }
+.cmp thead th:first-child { background: none; }
+.cmp thead th small { display: block; font-size: 19px; font-weight: 600; color: var(--muted); margin-top: 4px; }
+.cmp td { font-size: 28px; padding: 18px 10px; height: 96px; }
+.cmp td:first-child { text-align: left; font-size: 29px; padding-left: 24px; line-height: 1.3; }
+.cmp .us { background: var(--accent-soft); }
+.cmp thead th.us { font-size: 38px; color: var(--ink); }
+.yes, .no { display: inline-block; width: 40px; height: 40px; }
+.yes svg, .no svg { width: 100%; height: 100%; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.yes svg { stroke: var(--accent); stroke-width: 3.2; }
+.no svg { stroke: #9aa6b5; stroke-width: 2.4; }
+.na { display: inline-block; width: 40px; height: 3px; background: #9aa6b5; vertical-align: middle; }
+.tnote { font-size: 20px; color: var(--muted); margin-top: 20px; }
+
+/* ---------- 4. Решение ---------- */
+.sub.about { font-size: 28px; line-height: 1.4; text-wrap: pretty; }
+.sub.about b { color: var(--ink); font-weight: 800; }
+.s-sol { display: grid; grid-template-columns: 1080px 1fr; gap: 50px; margin-top: 36px; flex: 1; min-height: 0; }
+.s-sol > * { min-height: 0; }
+.steps { display: flex; flex-direction: column; justify-content: center; gap: 14px; }
+.step { display: grid; grid-template-columns: 64px 1fr; gap: 22px; align-items: center; padding: 18px 22px; border-radius: 18px; transition: background 0.4s; }
+.step .n { width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center; font-family: var(--mono); font-weight: 600; font-size: 24px; border: 2px solid var(--line); color: var(--muted); background: #fff; transition: all 0.4s; }
+.step h3 { font-size: 30px; font-weight: 800; }
+.step p { font-size: 22px; color: var(--muted); margin-top: 2px; }
+.step.on { background: var(--accent-soft); }
+.step.on .n { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.step { width: 100%; text-align: left; border: 0; background: transparent; font: inherit; color: inherit; cursor: pointer; }
+button.step:hover:not(.on) { background: var(--panel); }
+button.step:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+/* Описание над роликом: шесть вариантов в одной ячейке, сменяются плавно */
+.about-wrap { display: grid; margin-top: 14px; }
+.about-wrap > .sub.about { grid-area: 1 / 1; margin-top: 0; opacity: 0; transform: translateY(8px); transition: opacity 0.35s var(--ease), transform 0.35s var(--ease); }
+.about-wrap > .sub.about.on { opacity: 1; transform: none; }
+
+/* ---------- Ролики шагов: «окно приложения» RoomForge ---------- */
+.scene-frame .dm { position: absolute; inset: 0; z-index: 4; overflow: hidden; border-radius: inherit; background: #eef2f5; color: #102033; font-family: var(--font); font-size: 14px; line-height: 1.3; opacity: 0; visibility: hidden; transition: opacity 0.35s, visibility 0s 0.35s; user-select: none; }
+.scene-frame.demo-on .dm { opacity: 1; visibility: visible; transition: opacity 0.35s; }
+.scene-frame.demo-on .replay, .scene-frame.demo-on .drag-hint { display: none; }
+.scene-frame .dm canvas { position: absolute; inset: auto; left: 0; top: 0; width: auto; height: auto; display: block; touch-action: auto; }
+.dm svg { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.dm-top { position: absolute; left: 0; top: 0; right: 0; height: 46px; background: #fff; border-bottom: 1px solid #d1dce5; z-index: 3; }
+.dm-logo { position: absolute; left: 14px; top: 0; height: 46px; display: flex; align-items: center; gap: 9px; font-weight: 800; font-size: 16px; }
+.dm-logo i { width: 24px; height: 24px; border-radius: 6px; background: #102033; position: relative; }
+.dm-logo i::after { content: ""; position: absolute; left: 6px; top: 6px; width: 10px; height: 10px; border: 2px solid #fff; border-right: 0; border-bottom: 0; }
+.dm-file { position: absolute; left: 150px; top: 0; height: 46px; display: flex; align-items: center; color: #5b6b80; font-weight: 600; }
+.dm-links { position: absolute; right: 18px; top: 0; height: 46px; display: none; align-items: center; gap: 22px; color: #5b6b80; font-weight: 600; }
+.dm-views b { position: absolute; display: grid; place-items: center; border-radius: 7px; font-size: 13px; font-weight: 700; color: #475569; background: #f1f5f9; }
+.dm-views b.on { background: #102033; color: #fff; }
+.dm-save { position: absolute; display: grid; place-items: center; border-radius: 7px; background: #0e4d92; color: #fff; font-weight: 700; font-size: 13px; transition: transform 0.12s; }
+.dm-save.down, .dm-apply.down { transform: scale(0.95); }
+.dm-left, .dm-right { position: absolute; top: 46px; background: #fff; z-index: 2; transition: transform 0.45s var(--ease); }
+.dm-left { left: 0; width: 220px; border-right: 1px solid #d1dce5; }
+.dm-right { right: 0; width: 230px; border-left: 1px solid #d1dce5; padding: 14px 12px; box-sizing: border-box; }
+.dm-label { position: absolute; left: 14px; font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #7a8899; }
+.dm-right .dm-label { position: static; margin: 14px 0 6px; }
+.dm-item { position: absolute; display: flex; align-items: center; justify-content: space-between; gap: 6px; white-space: nowrap; padding: 0 10px; box-sizing: border-box; border-radius: 7px; font-weight: 600; color: #1e293b; transition: background 0.2s, color 0.2s; }
+.dm-item kbd { font: 500 11px var(--mono); color: #94a3b8; }
+.dm-item.on { background: #dbe7f5; color: #0e4d92; box-shadow: inset 0 0 0 1.5px #0e4d92; }
+.dm-item.on kbd { color: #0e4d92; }
+.dm-cat { background: #f8fafc; font-size: 13px; }
+.dm-cat kbd { font-size: 10.5px; }
+.dm-btn { position: absolute; display: flex; align-items: center; justify-content: center; gap: 8px; border-radius: 7px; border: 1px solid #cbd5e1; font-weight: 700; font-size: 13px; background: #fff; }
+.dm-dark { background: #102033; color: #fff; border-color: #102033; }
+.dm-btn.busy::before { content: ""; width: 12px; height: 12px; border-radius: 50%; border: 2px solid currentColor; border-right-color: transparent; animation: dm-spin 0.7s linear infinite; }
+@keyframes dm-spin { to { transform: rotate(360deg); } }
+.dm-seg { position: absolute; display: grid; grid-template-columns: repeat(3, 1fr); border-radius: 7px; background: #f1f5f9; padding: 2px; box-sizing: border-box; font-size: 12px; font-weight: 600; color: #64748b; }
+.dm-seg span { display: grid; place-items: center; border-radius: 5px; }
+.dm-seg span.on { background: #fff; color: #102033; box-shadow: 0 1px 2px rgba(16,32,51,0.15); }
+.dm-center { position: absolute; left: 220px; top: 46px; right: 230px; bottom: 0; overflow: hidden; }
+.dm.is-split .dm-center { right: 0; }
+.dm.is-split .dm-right { transform: translateX(100%); }
+.scene-frame .dm .dm-3d { left: 400px; display: none; border-left: 1px solid #d1dce5; }
+.dm.is-split .dm-3d { display: block; }
+.dm-notice { position: absolute; left: 12px; right: 12px; top: 10px; display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 9px; background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; font-size: 13px; font-weight: 600; opacity: 0; transform: translateY(-8px); transition: opacity 0.3s, transform 0.3s var(--ease); z-index: 2; }
+.dm-notice.show { opacity: 1; transform: none; }
+.dm-notice svg, .dm-toast svg, .dm-apply svg { width: 16px; height: 16px; flex: none; stroke-width: 2.6; }
+.dm-right h4 { font-size: 15px; font-weight: 800; margin: 0; }
+.dm-right .hide { display: none; }
+.dm-row { display: flex; justify-content: space-between; font-size: 13px; padding: 3px 0; color: #475569; }
+.dm-row b { color: #102033; }
+.dm-row b.ok { color: #15803d; }
+.dm-row b.warn { color: #b45309; }
+.dm-row b.mono, .dm-cards b { font-family: var(--mono); }
+.dm-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-top: 12px; }
+.dm-cards div { border: 1px solid #e2e8f0; border-radius: 8px; padding: 8px 4px; text-align: center; }
+.dm-cards b { display: block; font-size: 18px; }
+.dm-cards b.green { color: #059669; }
+.dm-cards span { font-size: 11px; color: #64748b; }
+.dm-review-cards div:first-child b { color: #ea580c; }
+.dm-room { display: flex; justify-content: space-between; font-size: 13px; padding: 6px 8px; margin-bottom: 4px; border-radius: 6px; background: #f1f5f9; }
+.dm-room b { font-family: var(--mono); color: #1e3a8a; }
+.dm-hint { margin-top: 10px; padding: 9px 10px; border-radius: 8px; background: #fff7ed; border: 1px solid #fed7aa; color: #9a3412; font-size: 12px; line-height: 1.45; }
+.dm-apply { position: absolute; display: flex; align-items: center; justify-content: center; gap: 7px; white-space: nowrap; border-radius: 8px; background: #ea580c; color: #fff; font-weight: 700; font-size: 13px; transition: transform 0.12s; }
+.dm-cancel { position: absolute; display: grid; place-items: center; border-radius: 8px; border: 1px solid #cbd5e1; font-size: 13px; font-weight: 600; }
+.dm-start { position: absolute; inset: 46px 0 0 0; display: none; background: #eef2f5; }
+.dm.is-start .dm-start, .dm.is-start .dm-links { display: flex; }
+.dm.is-start .dm-left, .dm.is-start .dm-right, .dm.is-start .dm-center, .dm.is-start .dm-views, .dm.is-start .dm-save, .dm.is-start .dm-file { display: none; }
+.dm-start h3 { position: absolute; left: 56px; top: 64px; margin: 0; font-size: 38px; line-height: 1.08; font-weight: 800; letter-spacing: -0.02em; }
+.dm-start p { position: absolute; left: 56px; top: 170px; width: 420px; margin: 0; font-size: 15px; line-height: 1.5; color: #475569; }
+.dm-primary { position: absolute; display: flex; align-items: center; justify-content: center; gap: 10px; border-radius: 9px; background: #0e4d92; color: #fff; font-weight: 700; font-size: 15px; }
+.dm-primary svg { width: 20px; height: 20px; }
+.dm-primary.busy { background: #3b6ea8; }
+.dm-small { position: absolute; left: 56px; font-size: 12px; color: #64748b; }
+.dm-preview { position: absolute; left: 540px; top: 64px; padding: 14px; border-radius: 14px; background: #0f2340; box-shadow: 0 18px 40px rgba(15,35,64,0.25); }
+.scene-frame .dm .dm-preview canvas { position: static; border-radius: 6px; }
+.dm-preview span { display: block; margin-top: 10px; color: #9fb7d4; font-size: 12px; font-family: var(--mono); }
+.dm-modal-bg { position: absolute; inset: 0; z-index: 5; background: rgba(16,32,51,0.38); opacity: 0; visibility: hidden; transition: opacity 0.25s, visibility 0s 0.25s; }
+.dm-modal-bg.show { opacity: 1; visibility: visible; transition: opacity 0.25s; }
+.dm-modal { position: absolute; background: #fff; border-radius: 12px; box-shadow: 0 24px 60px rgba(16,32,51,0.3); transform: scale(0.96); transition: transform 0.25s var(--ease); }
+.dm-modal-bg.show .dm-modal { transform: none; }
+.dm-modal-h { display: flex; gap: 10px; padding: 16px 18px; border-bottom: 1px solid #e2e8f0; }
+.dm-modal-h svg { width: 20px; height: 20px; color: #0e4d92; flex: none; margin-top: 1px; }
+.dm-modal-h b { display: block; font-size: 15px; }
+.dm-modal-h span { font-size: 12px; color: #64748b; }
+.dm-thumb { position: absolute; box-sizing: border-box; padding: 7px; border-radius: 9px; border: 1.5px solid #e2e8f0; background: #f8fafc; transition: border-color 0.2s, box-shadow 0.2s; }
+.scene-frame .dm .dm-thumb canvas { position: static; border: 1px solid #e2e8f0; border-radius: 4px; }
+.dm-thumb span { display: inline-block; margin-top: 8px; font-size: 12px; font-weight: 700; }
+.dm-thumb em { float: right; margin-top: 8px; font-style: normal; font-size: 12px; font-weight: 700; color: #0e4d92; visibility: hidden; }
+.dm-thumb.on { border-color: #0e4d92; box-shadow: 0 0 0 3px rgba(14,77,146,0.15); background: #fff; }
+.dm-thumb.on em { visibility: visible; }
+.dm-modal-f > span { position: absolute; left: 20px; top: 290px; font-size: 12px; color: #64748b; }
+.dm-modal-f > i { position: absolute; left: 290px; top: 280px; width: 80px; height: 34px; display: grid; place-items: center; border-radius: 8px; border: 1px solid #cbd5e1; font-style: normal; font-size: 13px; font-weight: 600; }
+.dm-modal-f > b { position: absolute; display: grid; place-items: center; border-radius: 8px; background: #0e4d92; color: #fff; font-size: 13px; }
+.dm-modal-f::before { content: ""; position: absolute; left: 0; right: 0; top: 266px; border-top: 1px solid #e2e8f0; }
+.dm-toast { position: absolute; left: 50%; bottom: 22px; display: flex; align-items: center; gap: 8px; padding: 10px 16px; border-radius: 10px; background: #102033; color: #fff; font-size: 13px; font-weight: 600; z-index: 6; opacity: 0; transform: translate(-50%, 10px); transition: opacity 0.3s, transform 0.3s var(--ease); }
+.dm-toast.show { opacity: 1; transform: translate(-50%, 0); }
+.dm-toast svg { color: #4ade80; }
+.dm-key { position: absolute; left: 0; top: 0; z-index: 7; padding: 5px 10px; border-radius: 7px; background: #fff; border: 1px solid #94a3b8; box-shadow: 0 3px 0 #94a3b8; font: 600 13px var(--mono); opacity: 0; transform-origin: 0 0; }
+.dm-key.press { box-shadow: 0 1px 0 #94a3b8; margin-top: 2px; }
+.dm-ripple { position: absolute; left: -18px; top: -18px; width: 36px; height: 36px; border-radius: 50%; background: rgba(37,99,235,0.55); z-index: 8; opacity: 0; pointer-events: none; }
+.dm-cursor { position: absolute; left: -4px; top: -3px; width: 26px; height: 26px; z-index: 9; transition: none; filter: drop-shadow(0 2px 3px rgba(0,0,0,0.3)); }
+.dm-cursor svg { width: 26px; height: 26px; fill: #111827; stroke: #fff; stroke-width: 1.4; transform-origin: 4px 3px; transition: transform 0.08s; }
+.dm-cursor.down svg { transform: scale(0.86); }
+.replay { position: absolute; right: 20px; top: 20px; z-index: 3; display: flex; gap: 8px; align-items: center; padding: 10px 16px; border-radius: 12px; font: 700 18px var(--font); color: var(--ink); cursor: pointer; border: 0; background: #fff; }
+.replay svg { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+
+/* ---------- 5. Архитектура ---------- */
+.s-arch { display: grid; grid-template-columns: 1fr 1fr; gap: 80px; margin-top: 60px; }
+.col-h { font-size: 22px; font-weight: 800; color: var(--muted); letter-spacing: 0.08em; text-transform: uppercase; margin-bottom: 18px; }
+.rows { display: flex; flex-direction: column; }
+.r { display: grid; grid-template-columns: 250px 1fr; gap: 24px; align-items: baseline; padding: 26px 0; border-bottom: 2px solid var(--line); }
+.r:first-child { border-top: 2px solid var(--line); }
+.r .k { font-size: 26px; color: var(--muted); font-weight: 600; }
+.r .v { font-size: 32px; font-weight: 800; line-height: 1.25; }
+.r .v span { display: block; font-size: 22px; font-weight: 500; color: var(--muted); margin-top: 4px; }
+
+/* ---------- 6. Перспективы: таймлайн ---------- */
+.tl { position: relative; display: grid; grid-template-columns: repeat(3, 1fr); gap: 44px; margin-top: 56px; }
+.tl::before { content: ""; position: absolute; left: calc(100% / 6); right: calc(100% / 6); top: 104px; height: 6px; background: var(--accent); border-radius: 3px;
+  transform-origin: left; transform: scaleX(0); transition: transform 1.2s var(--ease) 0.3s; }
+.slide.active .tl::before { transform: scaleX(1); }
+.tl .when { text-align: center; font-size: 50px; font-weight: 800; color: var(--accent); letter-spacing: -0.01em; height: 72px; }
+.tl .dot { width: 40px; height: 40px; border-radius: 50%; background: var(--accent); margin: 14px auto 40px; position: relative; z-index: 1; box-shadow: 0 0 0 8px #fff; }
+.tl .box { background: var(--panel); border-radius: 22px; padding: 38px 42px; min-height: 400px; }
+.tl .box.mid { background: var(--accent-soft); }
+.tl h3 { font-size: 40px; font-weight: 800; line-height: 1.15; margin: 10px 0 26px; }
+.plus { list-style: none; display: flex; flex-direction: column; gap: 20px; }
+.plus li { font-size: 28px; line-height: 1.32; padding-left: 38px; position: relative; }
+.plus li::before { content: "+"; position: absolute; left: 0; top: -3px; color: var(--accent); font-weight: 800; font-size: 34px; }
+
+/* ---------- 7. Команда ---------- */
+.team { display: grid; grid-template-columns: 1fr 1fr; gap: 44px; margin-top: 70px; }
+.member { background: var(--panel); border-radius: 24px; padding: 46px 50px; }
+.member .avatar { width: 96px; height: 96px; border-radius: 50%; background: var(--accent); color: #fff; display: grid; place-items: center; font-size: 36px; font-weight: 800; }
+.member h3 { font-size: 46px; font-weight: 800; margin-top: 28px; letter-spacing: -0.02em; }
+.member .grp { font-family: var(--mono); font-size: 22px; color: var(--muted); margin-top: 6px; }
+.member .role { font-size: 30px; font-weight: 700; color: var(--accent); margin-top: 26px; line-height: 1.3; }
+.member p { font-size: 25px; line-height: 1.45; color: var(--muted); margin-top: 12px; }
+.lead-line { font-size: 26px; color: var(--muted); margin-top: 40px; }
+.lead-line b { color: var(--ink); }
+
+/* ---------- 8. Ссылки ---------- */
+.s-links { display: grid; grid-template-columns: 1fr 820px; gap: 60px; margin-top: 50px; flex: 1; min-height: 0; }
+.s-links > * { min-height: 0; }
+.links { display: flex; flex-direction: column; gap: 26px; justify-content: center; }
+.lk { display: block; padding: 34px 38px; border-radius: 22px; background: var(--panel); text-decoration: none; color: inherit; }
+a.lk:hover { background: var(--accent-soft); }
+.lk .t { font-size: 22px; font-weight: 800; color: var(--muted); letter-spacing: 0.08em; text-transform: uppercase; }
+.lk .u { font-family: var(--mono); font-size: 36px; font-weight: 600; margin-top: 10px; color: var(--accent); }
+.lk.todo { background: #fff; border: 3px dashed #e0b33a; }
+.lk.todo .u { color: #a77b06; }
+.thanks { font-size: 64px; font-weight: 800; letter-spacing: -0.03em; margin-top: 16px; }
+
+/* ---------- Подгонка ---------- */
+body[data-active-slide="0"] .mark { opacity: 0; }
+.mark { transition: opacity 0.4s; }
+.s-arch { margin-top: 80px; gap: 100px; }
+.r { padding: 34px 0; grid-template-columns: 270px 1fr; }
+.r .k { font-size: 30px; }
+.r .v { font-size: 40px; }
+.r .v span { font-size: 25px; }
+.col-h { font-size: 24px; }
+.team { margin-top: 80px; }
+.member { padding: 56px 60px; }
+.member h3 { font-size: 54px; }
+.member .role { font-size: 34px; }
+.member p { font-size: 29px; }
+.lead-line { font-size: 30px; margin-top: 50px; }
+.tl .box { min-height: 460px; padding: 44px 46px; }
+.tl h3 { font-size: 44px; }
+.plus li { font-size: 30px; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition-duration: 0.01ms !important; transition-delay: 0s !important; }
+}
+</style>
+</head>
+<body data-active-slide="0">
+<div class="stage" id="stage">
+  <div class="mark" aria-hidden="true"><svg viewBox="0 0 28 28" fill="none"><path d="M5 9.5 14 5l9 4.5v9L14 23l-9-4.5v-9Z" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"/><path d="M5 9.5 14 14l9-4.5M14 14v9" stroke="currentColor" stroke-width="2.4" stroke-linejoin="round"/></svg>RoomForge</div>
+  <div class="pageno" id="cur">1</div>
+
+  <!-- ===================== 1. Вступление ===================== -->
+  <section class="slide" data-slide="0" aria-label="Слайд 1: вступление">
+    <div class="s-intro">
+      <div class="left">
+        <div class="kicker rv" style="--i:0">Курсовая работа · Фундаментальная информатика</div>
+        <h1 class="hero rv" style="--i:1">Room<span>Forge</span></h1>
+        <p class="tagline rv" style="--i:2">Из PDF-чертежа — в&nbsp;3D-модель помещения, в&nbsp;которой можно расставить оборудование</p>
+        <p class="byline rv" style="--i:3"><b>Скворцов А. А., Пимкин А. В.</b> · М80-105БВ-26<br>Руководитель: Сысоев М. А.<br>МАИ, 2026</p>
+      </div>
+      <div class="scene-frame rv" style="--i:2">
+        <canvas data-scene="mall" aria-label="3D-модель демонстрационного этажа торгового центра"></canvas>
+        <div class="fallback">3D-просмотр недоступен в этом браузере</div>
+        <div class="drag-hint">⟲ перетащите, чтобы повернуть</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 2. Обоснование проблемы ===================== -->
+  <section class="slide" data-slide="1" aria-label="Слайд 2: обоснование проблемы">
+    <h2 class="title rv" style="--i:0">Обоснование проблемы</h2>
+    <p class="sub rv" style="--i:1">Арендатору нужно понять, поместится ли оборудование, ещё до&nbsp;договора</p>
+    <div class="s-prob">
+      <div>
+        <p class="problem rv" style="--i:2">Нет простого и&nbsp;быстрого способа превратить <em>чертёж помещения</em> в&nbsp;модель для&nbsp;расстановки оборудования</p>
+        <ul class="why">
+          <li class="rv" style="--i:3">У арендатора есть только PDF или фото</li>
+          <li class="rv" style="--i:4">CAD и BIM — сложно, долго и платно</li>
+          <li class="rv" style="--i:5">В итоге — оценка «на глаз»</li>
+        </ul>
+      </div>
+      <div class="stats">
+        <div class="stat rv" style="--i:3"><div class="v"><span data-count="70">0</span><small>%</small></div><div class="l">считают интерфейс существующих программ сложным</div></div>
+        <div class="stat rv" style="--i:4"><div class="v"><span data-count="90">0</span><small>%</small></div><div class="l">готовы попробовать бесплатный браузерный планировщик</div></div>
+        <div class="stat rv" style="--i:5"><div class="v"><span data-count="75">0</span><small>%</small></div><div class="l">хотят автоматическое распознавание стен</div></div>
+        <div class="src rv" style="--i:6">Опрос 40 потенциальных пользователей</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 3. Аналоги ===================== -->
+  <section class="slide" data-slide="2" aria-label="Слайд 3: аналоги">
+    <h2 class="title rv" style="--i:0">Аналоги: чем RoomForge отличается</h2>
+    <p class="sub rv" style="--i:1">BIM — для архитекторов, планировщики — для интерьеров, RoomForge — для&nbsp;быстрой оценки помещения по&nbsp;чертежу</p>
+    <table class="cmp rv" style="--i:2">
+      <colgroup><col style="width:34%"><col><col><col><col><col style="width:14%"></colgroup>
+      <thead>
+        <tr><th></th><th>Revit, Archicad<small>BIM</small></th><th>Planner 5D</th><th>Planoplan</th><th>magicplan</th><th class="us">RoomForge</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>Строит модель по чертежу автоматически</td><td><i class="no"></i></td><td><i class="yes"></i></td><td><i class="no"></i></td><td><i class="no"></i></td><td class="us"><i class="yes"></i></td></tr>
+        <tr><td>Не нужно быть в помещении</td><td><i class="yes"></i></td><td><i class="yes"></i></td><td><i class="yes"></i></td><td><i class="no"></i></td><td class="us"><i class="yes"></i></td></tr>
+        <tr><td>Чертёж не отправляется на сервер</td><td><i class="yes"></i></td><td><i class="no"></i></td><td><span class="na"></span></td><td><span class="na"></span></td><td class="us"><i class="yes"></i></td></tr>
+        <tr><td>Можно освоить без обучения</td><td><i class="no"></i></td><td><i class="yes"></i></td><td><i class="yes"></i></td><td><i class="yes"></i></td><td class="us"><i class="yes"></i></td></tr>
+      </tbody>
+    </table>
+    <p class="tnote rv" style="--i:3">«—» — нет данных. Возможности Planner 5D, Planoplan и magicplan — по их сайтам и документации на 10.12.2026.</p>
+  </section>
+
+  <!-- ===================== 4. Наше решение ===================== -->
+  <section class="slide" data-slide="3" data-substeps="5" aria-label="Слайд 4: наше решение">
+    <h2 class="title rv" style="--i:0">Наше решение</h2>
+    <div class="about-wrap rv" style="--i:1" aria-live="polite">
+      <p class="sub about on" data-about="0"><b>RoomForge</b> — веб-приложение, которое по PDF-чертежу автоматически строит 3D-модель помещения, чтобы до аренды проверить расстановку оборудования. Работает в браузере, без установки и отправки чертежа на сервер.</p>
+      <p class="sub about" data-about="1"><b>1. Загрузка PDF.</b> Пользователь открывает PDF-чертёж и выбирает нужный лист. Файл обрабатывается прямо в браузере и никуда не отправляется.</p>
+      <p class="sub about" data-about="2"><b>2. Масштаб.</b> RoomForge сам находит масштаб по подписи у масштабной линейки или по размерам на чертеже. Его можно проверить линейкой или задать вручную по двум точкам.</p>
+      <p class="sub about" data-about="3"><b>3. Стены и проёмы.</b> Алгоритм находит на чертеже стены, двери и окна и показывает их отдельным слоем — как предложение, которое пока не меняет проект.</p>
+      <p class="sub about" data-about="4"><b>4. Проверка.</b> Ошибки распознавания правятся вручную: лишний отрезок удаляется, конец стены перетаскивается. После подтверждения площади помещений считаются автоматически.</p>
+      <p class="sub about" data-about="5"><b>5. Оборудование в 3D.</b> Предметы из каталога расставляются на плане или прямо в 3D — оба вида показывают одну модель. Готовый проект сохраняется в файл.</p>
+    </div>
+    <div class="s-sol">
+      <div class="scene-frame rv" style="--i:2">
+        <canvas data-scene="apartment" aria-label="3D-модель офиса, построенная по 2D-плану; по шагам — ролики работы приложения"></canvas>
+        <div class="fallback">3D-просмотр недоступен в этом браузере</div>
+        <button class="replay" type="button" id="replay" aria-label="Повторить анимацию"><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>Повторить</button>
+        <div class="drag-hint">⟲ перетащите, чтобы повернуть</div>
+      </div>
+      <div class="steps">
+        <button type="button" class="step rv" style="--i:3" data-step="0"><div class="n">1</div><div><h3>Загрузить PDF</h3><p>чертёж помещения</p></div></button>
+        <button type="button" class="step rv" style="--i:4" data-step="1"><div class="n">2</div><div><h3>Масштаб</h3><p>находится по подписям</p></div></button>
+        <button type="button" class="step rv" style="--i:5" data-step="2"><div class="n">3</div><div><h3>Стены и проёмы</h3><p>распознаются автоматически</p></div></button>
+        <button type="button" class="step rv" style="--i:6" data-step="3"><div class="n">4</div><div><h3>Проверка</h3><p>ошибки правятся вручную</p></div></button>
+        <button type="button" class="step rv" style="--i:7" data-step="4"><div class="n">5</div><div><h3>Оборудование в 3D</h3><p>расстановка и сохранение</p></div></button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 5. Архитектура ===================== -->
+  <section class="slide" data-slide="4" aria-label="Слайд 5: архитектура">
+    <h2 class="title rv" style="--i:0">Архитектура</h2>
+    <p class="sub rv" style="--i:1">Всё работает в браузере, без сервера</p>
+    <div class="s-arch">
+      <div class="rv" style="--i:2">
+        <div class="col-h">Стек проекта</div>
+        <div class="rows">
+          <div class="r"><div class="k">Интерфейс</div><div class="v">React, TypeScript<span>Tailwind CSS, Vite</span></div></div>
+          <div class="r"><div class="k">2D-редактор</div><div class="v">Canvas 2D</div></div>
+          <div class="r"><div class="k">3D-вид</div><div class="v">Three.js</div></div>
+          <div class="r"><div class="k">Ввод</div><div class="v">PDF.js</div></div>
+        </div>
+      </div>
+      <div class="rv" style="--i:3">
+        <div class="col-h">Разработка</div>
+        <div class="rows">
+          <div class="r"><div class="k">ИИ</div><div class="v">Codex и Claude Code<span>спецификация и доработка командой из 6 ролей</span></div></div>
+          <div class="r"><div class="k">MCP</div><div class="v">Playwright MCP<span>проверка интерфейса в браузере</span></div></div>
+          <div class="r"><div class="k">Скиллы</div><div class="v">6 Agent Skills<span>свой — roomforge-geometry, 13 проверок</span></div></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 6. Перспективы ===================== -->
+  <section class="slide" data-slide="5" aria-label="Слайд 6: перспективы развития">
+    <h2 class="title rv" style="--i:0">Перспективы развития</h2>
+    <p class="sub rv" style="--i:1">Что получит пользователь на каждом этапе</p>
+    <div class="tl">
+      <div class="rv" style="--i:2">
+        <div class="when">Этап 1</div><div class="dot"></div>
+        <div class="box"><div class="kicker">Проверка</div><h3>Тест с&nbsp;арендаторами</h3>
+          <ul class="plus"><li>Замер времени оценки помещения</li><li>Проверка на реальных планах</li></ul></div>
+      </div>
+      <div class="rv" style="--i:3">
+        <div class="when">Этап 2</div><div class="dot"></div>
+        <div class="box mid"><div class="kicker">Возможности</div><h3>Сканы и&nbsp;этажи</h3>
+          <ul class="plus"><li>Распознавание текста на сканах (OCR)</li><li>Несколько этажей в одной модели</li></ul></div>
+      </div>
+      <div class="rv" style="--i:4">
+        <div class="when">Этап 3</div><div class="dot"></div>
+        <div class="box"><div class="kicker">Совместная работа</div><h3>Модель по&nbsp;ссылке</h3>
+          <ul class="plus"><li>Арендодатель делится моделью без файла</li><li>Экспорт в IFC для BIM-систем</li></ul></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== 7. Команда ===================== -->
+  <section class="slide" data-slide="6" aria-label="Слайд 7: команда">
+    <h2 class="title rv" style="--i:0">Команда</h2>
+    <div class="team">
+      <article class="member rv" style="--i:1">
+        <div class="avatar">СА</div>
+        <h3>Скворцов А. А.</h3><div class="grp">М80-105БВ-26</div>
+        <div class="role">Тестирование и качество</div>
+        <p>Agent Skills, тестовые данные и сценарии, проверка геометрии, поиск ошибок</p>
+      </article>
+      <article class="member rv" style="--i:2">
+        <div class="avatar">ПА</div>
+        <h3>Пимкин А. В.</h3><div class="grp">М80-105БВ-26</div>
+        <div class="role">Разработка приложения</div>
+        <p>Основная логика, 2D/3D-редактор, пользовательский интерфейс</p>
+      </article>
+    </div>
+    <p class="lead-line rv" style="--i:3">Руководитель: <b>Сысоев М. А.</b>, преподаватель</p>
+  </section>
+
+  <!-- ===================== 8. Ссылки ===================== -->
+  <section class="slide" data-slide="7" aria-label="Слайд 8: ссылки">
+    <h2 class="title rv" style="--i:0">Ссылки</h2>
+    <div class="s-links">
+      <div class="links">
+        <a class="lk rv" style="--i:1" href="https://github.com/AlexandrPIE/room_forge" target="_blank" rel="noopener">
+          <div class="t">Репозиторий</div><div class="u">github.com/AlexandrPIE/room_forge</div></a>
+        <!-- ХОСТ: замените текст ниже на адрес и уберите класс todo, когда приложение будет развёрнуто -->
+        <div class="lk todo rv" style="--i:2" data-host><div class="t">Веб-версия</div><div class="u">адрес будет добавлен</div></div>
+        <div class="thanks rv" style="--i:3">Спасибо за внимание!</div>
+      </div>
+      <div class="scene-frame rv" style="--i:2">
+        <canvas data-scene="catalog" aria-label="Карусель 3D-моделей каталога RoomForge"></canvas>
+        <div class="fallback">3D-просмотр недоступен в этом браузере</div>
+        <div class="label" style="left:20px; top:20px" data-catalog-caption><span data-cap-name>—</span><span data-cap-cat hidden></span><span data-cap-size hidden></span><span data-cap-dot hidden></span></div>
+        <div class="label" style="right:20px; top:20px"><span class="k" data-count="37">0</span> предметов в каталоге</div>
+        <div class="drag-hint">⟲ перетащите, чтобы прокрутить</div>
+      </div>
+    </div>
+  </section>
+
+  <nav class="controls" aria-label="Навигация по слайдам">
+    <button class="btn" id="prev" type="button" aria-label="Предыдущий слайд"><svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg></button>
+    <div class="dots" id="dots"></div>
+    <button class="btn" id="next" type="button" aria-label="Следующий слайд"><svg viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></svg></button>
+  </nav>
+</div>
+
+<script>
+(() => {
+  const stage = document.getElementById('stage');
+  const slides = [...document.querySelectorAll('.slide')];
+  const dots = document.getElementById('dots');
+  const cur = document.getElementById('cur');
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let index = 0;
+
+  // Значки таблицы: галочка и крестик
+  const svg = (d) => `<svg viewBox="0 0 24 24"><path d="${d}"/></svg>`;
+  document.querySelectorAll('.yes').forEach((el) => (el.innerHTML = svg('M4 13l5 5L20 6')));
+  document.querySelectorAll('.no').forEach((el) => (el.innerHTML = svg('M6 6l12 12M18 6L6 18')));
+
+  // Масштаб сцены 1920×1080 под окно
+  const fit = () => {
+    const s = Math.min(innerWidth / 1920, innerHeight / 1080);
+    stage.style.setProperty('--s', s);
+    window.__stageScale = s;
+    window.dispatchEvent(new CustomEvent('stage-resize'));
+  };
+  addEventListener('resize', fit);
+  fit();
+
+  slides.forEach((_, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.setAttribute('aria-label', 'Слайд ' + (i + 1));
+    b.addEventListener('click', () => go(i));
+    dots.appendChild(b);
+  });
+
+  // Счётчики: плавно от 0 до значения (десятичная запятая)
+  const runCounters = (slide) => {
+    slide.querySelectorAll('[data-count]').forEach((el) => {
+      const to = parseFloat(el.dataset.count);
+      const dec = parseInt(el.dataset.dec || '0', 10);
+      const dur = reduced ? 1 : 1400;
+      const t0 = performance.now() + 300;
+      const tick = (now) => {
+        const k = Math.min(1, Math.max(0, (now - t0) / dur));
+        const e = 1 - Math.pow(1 - k, 4);
+        el.textContent = (to * e).toFixed(dec).replace('.', ',');
+        if (k < 1) requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+  };
+
+  // «Наше решение»: внутри слайда «Далее» сначала проходит шаги 1..5 (текст + ролик), потом листает дальше
+  const solution = document.querySelector('[data-substeps]');
+  const solIndex = solution ? Number(solution.dataset.slide) : -1;
+  const maxSub = solution ? Number(solution.dataset.substeps) : 0;
+  const abouts = solution ? [...solution.querySelectorAll('[data-about]')] : [];
+  const stepEls = solution ? [...solution.querySelectorAll('[data-step]')] : [];
+  let sub = 0;
+  function setSub(k) {
+    sub = Math.max(0, Math.min(maxSub, k));
+    abouts.forEach((p) => p.classList.toggle('on', Number(p.dataset.about) === sub));
+    stepEls.forEach((s, i) => {
+      s.classList.toggle('on', i === sub - 1);
+      s.setAttribute('aria-pressed', i === sub - 1 ? 'true' : 'false');
+    });
+    dispatchEvent(new CustomEvent('solution-step', { detail: { step: sub } }));
+  }
+  // Клик по шагу показывает его ролик; повторный клик по активному шагу — проигрывает ролик заново
+  stepEls.forEach((s, i) => s.addEventListener('click', () => {
+    if (sub === i + 1) dispatchEvent(new CustomEvent('scene-replay', { detail: { index: solIndex } }));
+    else setSub(i + 1);
+  }));
+  function next() {
+    if (index === solIndex && sub < maxSub) setSub(sub + 1);
+    else go(index + 1);
+  }
+  function prev() {
+    if (index === solIndex && sub > 0) setSub(sub - 1);
+    else go(index - 1);
+  }
+
+  function go(i) {
+    const from = index;
+    index = Math.max(0, Math.min(slides.length - 1, i));
+    slides.forEach((s, k) => {
+      s.classList.toggle('active', k === index);
+      s.classList.toggle('past', k < index);
+      s.setAttribute('aria-hidden', k === index ? 'false' : 'true');
+    });
+    [...dots.children].forEach((d, k) => d.classList.toggle('on', k === index));
+    cur.textContent = String(index + 1);
+    document.body.dataset.activeSlide = String(index);
+    history.replaceState(null, '', '#' + (index + 1));
+    runCounters(slides[index]);
+    window.dispatchEvent(new CustomEvent('slidechange', { detail: { index } }));
+    // На слайд с шагами возвращаемся назад — к последнему шагу, вперёд — к описанию
+    if (index === solIndex) setSub(from > index ? maxSub : 0);
+    else if (from === solIndex && sub !== 0) setSub(0);
+  }
+
+  document.getElementById('prev').addEventListener('click', () => prev());
+  document.getElementById('next').addEventListener('click', () => next());
+  addEventListener('keydown', (e) => {
+    if (e.target.closest && e.target.closest('button.step') && (e.key === ' ' || e.key === 'Enter')) return;
+    if (['ArrowRight', 'PageDown', ' ', 'Enter'].includes(e.key)) { e.preventDefault(); next(); }
+    else if (['ArrowLeft', 'PageUp', 'Backspace'].includes(e.key)) { e.preventDefault(); prev(); }
+    else if (e.key === 'Home') go(0);
+    else if (e.key === 'End') go(slides.length - 1);
+    else if (e.key.toLowerCase() === 'f' || e.key.toLowerCase() === 'а') {
+      if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen?.();
+    }
+  });
+  // Свайпы на тачпаде/экране
+  let sx = null;
+  addEventListener('touchstart', (e) => { sx = e.touches[0].clientX; }, { passive: true });
+  addEventListener('touchend', (e) => {
+    if (sx === null) return;
+    const dx = e.changedTouches[0].clientX - sx;
+    if (Math.abs(dx) > 60 && !e.target.closest('canvas')) (dx < 0 ? next() : prev());
+    sx = null;
+  });
+
+  const replay = document.getElementById('replay');
+  replay.addEventListener('click', () =>
+    dispatchEvent(new CustomEvent('scene-replay', { detail: { index: Number(replay.closest('[data-slide]').dataset.slide) } })));
+
+  const fromHash = parseInt(location.hash.slice(1), 10);
+  const first = Number.isFinite(fromHash) ? fromHash - 1 : 0;
+  document.body.dataset.activeSlide = String(first);
+  requestAnimationFrame(() => requestAnimationFrame(() => go(first)));
+})();
+</script>
+<script>
+/*__SCENES_BUNDLE__*/
+</script>
+</body>
+</html>

@@ -60,6 +60,8 @@ const RULER_BAR_SIZE = 22;
 
 interface Editor2DProps {
   floor: FloorData;
+  /** Счётчик запросов «вписать план в окно» (например, после применения плана ассистента) */
+  fitRequest?: number;
   rooms: RoomPolygon[];
   selection: SelectionTarget;
   tool: ToolMode;
@@ -145,6 +147,7 @@ type DragState =
 
 export const Editor2D: React.FC<Editor2DProps> = ({
   floor,
+  fitRequest = 0,
   rooms,
   selection,
   tool,
@@ -299,6 +302,11 @@ export const Editor2D: React.FC<Editor2DProps> = ({
     ro.observe(el);
     return () => ro.disconnect();
   }, [floor.background]);
+
+  // Явный запрос подгонки вида (после замены всего плана)
+  useEffect(() => {
+    if (fitRequest > 0) fitToViewRef.current(canvasSize.width, canvasSize.height);
+  }, [fitRequest]);
 
   // Загрузка растровой подложки при смене проекта
   const [bgLoadedTick, setBgLoadedTick] = useState(0);

@@ -1,0 +1,13 @@
+# docker compose up -d --build
+# Ключ DeepSeek и лимиты — в файле .env рядом (см. .env.example).
+services:
+  roomforge:
+    build: .
+    image: roomforge:latest
+    container_name: roomforge
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      # Наружу через обратный прокси с HTTPS (рекомендуется) — оставьте 127.0.0.1;
+      # для прямого доступа по IP уберите «127.0.0.1:».
+      - "127.0.0.1:8080:8080"

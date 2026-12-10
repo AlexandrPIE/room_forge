@@ -35,6 +35,7 @@ import type {
   DetectedWallSegment,
   FloorBackground,
   FloorCalibration,
+  FloorData,
   FloorObject,
   FurnitureKind,
   Opening,
@@ -483,6 +484,58 @@ export function useProjectStore(initialProject?: RoomForgeProject) {
     [project.floor.walls, project.floor.openings, commitChange],
   );
 
+  /**
+   * Заменяет этаж планом, построенным ИИ-ассистентом (`buildFloorFromSpec`), одним шагом
+   * истории: Undo возвращает прежний план целиком. Каждая стена, проём и объект ещё раз
+   * проходят проверку `validation.ts`; при любой ошибке проект не меняется.
+   */
+  const applyGeneratedFloor = useCallback(
+    (name: string, floor: FloorData): ValidationResult => {
+      const calibration = floor.calibration;
+      if (!calibration || !(calibration.metersPerUnit > 0) || floor.background !== null) {
+        return { valid: false, error: 'План ассистента должен быть в метрах и без PDF-подложки.' };
+      }
+      if (floor.walls.length === 0) return { valid: false, error: 'В плане ассистента нет стен.' };
+      const wallById = new Map<string, Wall>();
+      for (const wall of floor.walls) {
+        const res = validateWall(wall, calibration);
+        if (!res.valid) return res;
+        if (wallById.has(wall.id)) return { valid: false, error: 'Повторяющийся идентификатор стены.' };
+        wallById.set(wall.id, wall);
+      }
+      const checked: Opening[] = [];
+      for (const opening of floor.openings) {
+        const res = validateOpening(
+          opening,
+          wallById.get(opening.wallId),
+          checked.filter((o) => o.wallId === opening.wallId),
+          calibration,
+        );
+        if (!res.valid) return res;
+        checked.push(opening);
+      }
+      for (const obj of floor.objects) {
+        const res = validateFloorObject(obj);
+        if (!res.valid) return res;
+      }
+      commitChange((prev) => ({
+        ...prev,
+        name: name.trim() || prev.name,
+        floor: {
+          background: null,
+          calibration: { metersPerUnit: calibration.metersPerUnit },
+          walls: floor.walls.map((w) => ({ ...w, start: { ...w.start }, end: { ...w.end } })),
+          openings: floor.openings.map((o) => ({ ...o })),
+          objects: floor.objects.map((o) => ({ ...o, position: { ...o.position } })),
+        },
+      }));
+      setSelection(null);
+      setTool('select');
+      return { valid: true };
+    },
+    [commitChange],
+  );
+
   // Автоматический расчёт замкнутых помещений и площадей
   const roomDetection = useMemo(
     () => detectRooms(project.floor.walls, project.floor.calibration),
@@ -521,6 +574,7 @@ export function useProjectStore(initialProject?: RoomForgeProject) {
     deleteObject,
     applyCalibration,
     applyCalibrationValue,
+    applyGeneratedFloor,
     rooms: roomDetection.rooms,
     roomWarnings: roomDetection.warnings,
   };

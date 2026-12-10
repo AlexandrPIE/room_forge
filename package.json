@@ -7,11 +7,14 @@
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "clean": "rm -rf dist dist-server",
+    "build:server": "node scripts/build-server.mjs",
+    "start": "node dist-server/server.mjs",
     "lint": "tsc --noEmit",
-    "test": "tsx --test \"src/**/*.test.ts\"",
+    "test": "tsx --test \"src/**/*.test.ts\" \"server/**/*.test.ts\"",
     "benchmark": "tsx scripts/recognition-benchmark.ts",
-    "gate": "node scripts/agent-skills/gate.mjs"
+    "gate": "node scripts/agent-skills/gate.mjs",
+    "presentation": "node presentation/build.mjs"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

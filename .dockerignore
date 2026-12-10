@@ -1,0 +1,12 @@
+node_modules
+dist
+dist-server
+.git
+.env
+.env.*
+!.env.example
+presentation
+report
+coverage
+*.log
+.DS_Store

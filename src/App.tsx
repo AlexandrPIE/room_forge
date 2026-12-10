@@ -8,13 +8,15 @@ import {
   Save,
   Undo2,
 } from 'lucide-react';
+import { AssistantChat } from './components/AssistantChat';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { Editor2D } from './components/Editor2D';
 import { PdfImportModal } from './components/PdfImportModal';
 import { PropertiesPanel } from './components/PropertiesPanel';
 import { StartScreen } from './components/StartScreen';
 import { ToolbarSidebar } from './components/ToolbarSidebar';
-import { Viewer3D, type Viewer3DHandle } from './components/Viewer3D';
+import { detectSoftwareWebGL, Viewer3D, type Viewer3DHandle } from './components/Viewer3D';
+import type { PlanBuildResult } from './assistant/planBuilder';
 import { reanchorDetectedOpenings } from './geometry/recognitionImport';
 import { createBlankProject, createDemoMallProject } from './model/defaults';
 import {
@@ -57,6 +59,7 @@ type PendingConfirm =
   | { kind: 'delete-wall'; wallId: string; openingCount: number }
   | { kind: 'recalibrate'; pointA: Point2D; pointB: Point2D; distanceMeters: number }
   | { kind: 'auto-calibrate'; result: AutoCalibrationResult; needsRecalibrationWarning: boolean }
+  | { kind: 'assistant-plan'; result: PlanBuildResult; onProceed: () => void; onCancel: () => void }
   | null;
 
 type RecognitionEditAction =
@@ -387,6 +390,10 @@ export default function App() {
   }, [activeProposalSegments, selectedProposalId]);
 
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm>(null);
+  // Программный WebGL: окно ассистента без backdrop-filter (AGENTS.md §2, п. 7)
+  const softwareGl = useMemo(() => detectSoftwareWebGL(), []);
+  // Счётчик «вписать 2D и 3D в окно» после применения плана ассистента
+  const [viewFitRequest, setViewFitRequest] = useState(0);
   const [pendingPngExport, setPendingPngExport] = useState(false);
 
   const pdfInputRef = useRef<HTMLInputElement>(null);
@@ -444,6 +451,41 @@ export default function App() {
       }
     },
     [screen, store.isDirty],
+  );
+
+  // --- ИИ-ассистент: применение плана, построенного по текстовому/голосовому запросу ---
+  const handleApplyAssistantPlan = useCallback(
+    (result: PlanBuildResult) =>
+      new Promise<boolean>((resolve) => {
+        const proceed = () => {
+          clearRecognitionState();
+          const res = store.applyGeneratedFloor(result.name, result.floor);
+          if (!res.valid) {
+            setErrorBanner(res.error ?? 'Не удалось применить план ассистента.');
+            resolve(false);
+            return;
+          }
+          setScreen('workspace');
+          setViewMode('split');
+          // Вписываем вид после того, как новые размеры окна 2D/3D применятся
+          requestAnimationFrame(() => setViewFitRequest((n) => n + 1));
+          const { walls, doors, windows, objects } = result.counts;
+          showNotice(
+            `План ассистента применён: стен ${walls}, дверей ${doors}, окон ${windows}, предметов ${objects}. Вернуть прежний план — «Отменить» (Ctrl+Z).`,
+          );
+          resolve(true);
+        };
+        const floor = store.project.floor;
+        const hasContent =
+          screen === 'workspace' &&
+          (floor.walls.length > 0 || floor.objects.length > 0 || floor.background !== null);
+        if (hasContent) {
+          setPendingConfirm({ kind: 'assistant-plan', result, onProceed: proceed, onCancel: () => resolve(false) });
+        } else {
+          proceed();
+        }
+      }),
+    [clearRecognitionState, store, screen, showNotice],
   );
 
   // --- Операции с проектом ---
@@ -1505,6 +1547,7 @@ export default function App() {
                 >
                   <Editor2D
                     floor={store.project.floor}
+                    fitRequest={viewFitRequest}
                     rooms={store.rooms}
                     selection={store.selection}
                     tool={store.tool}
@@ -1562,6 +1605,7 @@ export default function App() {
                   <Viewer3D
                     ref={viewer3DRef}
                     floor={store.project.floor}
+                    fitRequest={viewFitRequest}
                     rooms={store.rooms}
                     selection={store.selection}
                     tool={store.tool}
@@ -1746,6 +1790,8 @@ export default function App() {
         />
       )}
 
+      <AssistantChat onApply={handleApplyAssistantPlan} softwareGl={softwareGl} />
+
       {/* Диалоги подтверждения опасных действий */}
       {pendingConfirm?.kind === 'replace-project' && (
         <ConfirmDialog
@@ -1754,6 +1800,26 @@ export default function App() {
           confirmLabel="Продолжить без сохранения"
           destructive
           onCancel={() => setPendingConfirm(null)}
+          onConfirm={() => {
+            const fn = pendingConfirm.onProceed;
+            setPendingConfirm(null);
+            fn();
+          }}
+        />
+      )}
+
+      {pendingConfirm?.kind === 'assistant-plan' && (
+        <ConfirmDialog
+          title="Заменить текущий план?"
+          message={`План ассистента «${pendingConfirm.result.name}» заменит стены, проёмы, мебель${
+            store.project.floor.background ? ' и PDF-подложку' : ''
+          } текущего проекта. Вернуть прежний план можно кнопкой «Отменить» (Ctrl+Z).`}
+          confirmLabel="Заменить план"
+          onCancel={() => {
+            const fn = pendingConfirm.onCancel;
+            setPendingConfirm(null);
+            fn();
+          }}
           onConfirm={() => {
             const fn = pendingConfirm.onProceed;
             setPendingConfirm(null);

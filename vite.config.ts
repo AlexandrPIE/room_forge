@@ -2,13 +2,38 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, loadEnv, type Plugin} from 'vite';
+import {createAssistantMiddleware, readAssistantConfig} from './server/assistantApi';
 
-export default defineConfig(() => {
+/**
+ * `/api/assistant/*` в `npm run dev` и `npm run preview` — тот же обработчик, что и в
+ * production-сервере (server/index.ts). Ключ DeepSeek берётся из .env и в бандл не попадает.
+ */
+function assistantApiPlugin(env: Record<string, string>): Plugin {
+  const handler = createAssistantMiddleware(readAssistantConfig({...process.env, ...env}));
+  const mount = (middlewares: {use: (fn: (req: any, res: any, next: () => void) => void) => void}) =>
+    middlewares.use((req, res, next) => {
+      if (!req.url?.startsWith('/api/assistant')) return next();
+      handler(req, res, next).catch(next);
+    });
+  return {
+    name: 'roomforge-assistant-api',
+    configureServer(server) {
+      mount(server.middlewares);
+    },
+    configurePreviewServer(server) {
+      mount(server.middlewares);
+    },
+  };
+}
+
+export default defineConfig(({mode}) => {
+  const env = loadEnv(mode, process.cwd(), '');
   return {
     plugins: [
       react(),
       tailwindcss(),
+      assistantApiPlugin(env),
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.

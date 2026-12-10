@@ -1,0 +1,55 @@
+/**
+ * Браузерный клиент ассистента: обращается только к своему серверу (`/api/assistant`),
+ * ключ DeepSeek в браузер не попадает.
+ */
+
+import type { PlanSpec } from './planSpec';
+
+export interface AssistantStatus {
+  enabled: boolean;
+  model?: string;
+}
+
+export type AssistantReply =
+  | { kind: 'plan'; spec: unknown; warnings: string[] }
+  | { kind: 'message'; text: string };
+
+/** Есть ли на сервере настроенный ассистент. Нет сервера (статический хостинг) — выключен. */
+export async function fetchAssistantStatus(signal?: AbortSignal): Promise<AssistantStatus> {
+  try {
+    const res = await fetch('/api/assistant/status', { signal });
+    if (!res.ok) return { enabled: false };
+    const data = (await res.json()) as Partial<AssistantStatus>;
+    return { enabled: data.enabled === true, model: typeof data.model === 'string' ? data.model : undefined };
+  } catch {
+    return { enabled: false };
+  }
+}
+
+export async function requestAssistantPlan(
+  prompt: string,
+  previousSpec: PlanSpec | null,
+  signal?: AbortSignal,
+): Promise<AssistantReply> {
+  let res: Response;
+  try {
+    res = await fetch('/api/assistant', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt, previousSpec }),
+      signal,
+    });
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    throw new Error('Нет связи с сервером RoomForge.');
+  }
+  const data = (await res.json().catch(() => null)) as
+    | { ok: true; kind: 'plan'; spec: unknown; warnings?: string[] }
+    | { ok: true; kind: 'message'; text: string }
+    | { ok: false; error: string }
+    | null;
+  if (!data) throw new Error(`Сервер ответил с ошибкой ${res.status}.`);
+  if (!data.ok) throw new Error(data.error);
+  if (data.kind === 'message') return { kind: 'message', text: data.text };
+  return { kind: 'plan', spec: data.spec, warnings: Array.isArray(data.warnings) ? data.warnings : [] };
+}

@@ -62,6 +62,8 @@ export interface Viewer3DHandle {
 
 interface Viewer3DProps {
   floor: FloorData;
+  /** Счётчик запросов «показать весь этаж» (после замены всего плана) */
+  fitRequest?: number;
   rooms: RoomPolygon[];
   selection: SelectionTarget;
   tool: ToolMode;
@@ -93,7 +95,8 @@ const _forward = new THREE.Vector3();
 const _panDelta = new THREE.Vector3();
 const _camOffset = new THREE.Vector3();
 
-function detectSoftwareWebGL(): boolean {
+/** Программный WebGL (SwiftShader, llvmpipe): без бесконечного рендера и backdrop-filter поверх холста */
+export function detectSoftwareWebGL(): boolean {
   try {
     const probeCanvas = document.createElement('canvas');
     const gl = probeCanvas.getContext('webgl2') || probeCanvas.getContext('webgl');
@@ -126,6 +129,7 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
   (
     {
       floor,
+      fitRequest = 0,
       rooms,
       selection,
       tool,
@@ -901,6 +905,11 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
         requestRenderRef.current();
       }
     }, [floor, rooms, selection, applyCameraPreset]);
+
+    // Объявлен после пересборки этажа: границы (boundsRef) уже соответствуют новому плану
+    useEffect(() => {
+      if (fitRequest > 0) applyCameraPreset('overview');
+    }, [fitRequest, applyCameraPreset]);
 
     // Императивный API для экспорта PNG и сброса камеры
     useImperativeHandle(
