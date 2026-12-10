@@ -855,7 +855,7 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
         ) {
           return;
         }
-        if (e.key.toLowerCase() === 'r' || e.key.toLowerCase() === 'к') {
+        if (e.code === 'KeyR' || e.key.toLowerCase() === 'r' || e.key.toLowerCase() === 'к') {
           e.preventDefault();
           rotatePlacementPreview(Math.PI / 4);
         } else if (e.key === 'Escape') {
@@ -934,7 +934,7 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
     return (
       <div
         ref={containerRef}
-        className={`relative flex-1 h-full w-full overflow-hidden bg-[#273549] ${
+        className={`@container relative flex-1 h-full w-full overflow-hidden bg-[#273549] ${
           isPlacingIn3D ? 'cursor-crosshair' : tool === 'pan' ? 'cursor-grab' : ''
         }`}
         data-testid="viewer-3d-container"
@@ -1009,10 +1009,12 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
 
         {/* Компактная нижняя панель управления камерой и масштабом 3D (без backdrop-blur поверх WebGL) */}
         {!webglError && (
-          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 max-w-[calc(100%-16px)] bg-white border border-[#CBD5E1] rounded-lg shadow-sm px-1.5 py-1 flex flex-wrap items-center justify-center gap-1">
+          <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-10 max-w-[calc(100%-16px)] bg-white border border-[#CBD5E1] rounded-lg shadow-sm px-1.5 py-1 flex flex-nowrap items-center justify-center gap-1 whitespace-nowrap">
             <button
               type="button"
               onClick={() => applyCameraPreset('overview')}
+              aria-label="Общий вид"
+              title="Общий вид"
               className={`px-2 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                 activePreset === 'overview'
                   ? 'bg-[#0F172A] text-white'
@@ -1020,11 +1022,13 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
               }`}
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              Общий вид
+              <span className="hidden @[460px]:inline">Общий вид</span>
             </button>
             <button
               type="button"
               onClick={() => applyCameraPreset('top')}
+              aria-label="Сверху"
+              title="Сверху"
               className={`px-2 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                 activePreset === 'top'
                   ? 'bg-[#0F172A] text-white'
@@ -1032,11 +1036,13 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
               }`}
             >
               <Compass className="w-3.5 h-3.5" />
-              Сверху
+              <span className="hidden @[460px]:inline">Сверху</span>
             </button>
             <button
               type="button"
               onClick={() => applyCameraPreset('inside')}
+              aria-label="Внутри"
+              title="Внутри"
               className={`px-2 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 whitespace-nowrap transition-colors ${
                 activePreset === 'inside'
                   ? 'bg-[#0F172A] text-white'
@@ -1044,7 +1050,7 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
               }`}
             >
               <Eye className="w-3.5 h-3.5" />
-              Внутри
+              <span className="hidden @[460px]:inline">Внутри</span>
             </button>
             <div className="w-px h-4 bg-[#E2E8F0] mx-0.5 shrink-0" aria-hidden="true" />
             <button
@@ -1069,10 +1075,12 @@ export const Viewer3D = forwardRef<Viewer3DHandle, Viewer3DProps>(
             <button
               type="button"
               onClick={onRequestExportPng}
+              aria-label="Сохранить PNG 3D-вида"
+              title="Сохранить PNG 3D-вида"
               className="px-2 py-1.5 text-xs font-medium rounded-md text-[#2563EB] hover:bg-[#EFF6FF] inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
             >
               <Camera className="w-3.5 h-3.5" />
-              PNG
+              <span className="hidden @[460px]:inline">PNG</span>
             </button>
           </div>
         )}

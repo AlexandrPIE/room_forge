@@ -1,8 +1,12 @@
 import type { FloorBackground, RecognitionMode, RecognitionProposal } from '../model/types';
 import { detectWallsFromImageData, type WallDetectionInput } from './wallDetector';
 
-const MAX_PROCESSING_DIM_PX = 960;
-const RECOGNITION_TIMEOUT_MS = 12000;
+/**
+ * Рабочее разрешение анализа по длинной стороне. 1600 px сохраняет тонкие перегородки
+ * и проёмы на листе, растеризованном до 1800 px, и даёт точность концов стен ~1 px подложки.
+ */
+export const MAX_PROCESSING_DIM_PX = 1600;
+export const RECOGNITION_TIMEOUT_MS = 20000;
 
 /**
  * Декодирует растровую подложку в уменьшенный ImageData для быстрого анализа.
@@ -136,6 +140,9 @@ export async function runWallRecognition(
       }
     };
 
-    worker.postMessage(input, [input.rgba.buffer]);
+    // В Worker передаётся копия пикселей: исходный буфер остаётся в основном потоке
+    // и нужен для синхронного fallback, если Worker завершится ошибкой.
+    const transferable = input.rgba.slice();
+    worker.postMessage({ ...input, rgba: transferable }, [transferable.buffer]);
   });
 }

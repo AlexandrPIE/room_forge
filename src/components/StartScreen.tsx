@@ -611,14 +611,6 @@ export const StartScreen: React.FC<StartScreenProps> = ({
           </div>
         </div>
       </main>
-
-      <footer className="w-full border-t border-[#D1DCE5] bg-white px-6 md:px-10 py-3.5 text-xs text-[#5A6F84] flex flex-wrap items-center justify-between gap-4">
-        <span>
-          Инструмент предварительного планирования. Размеры и площади зависят от калибровки и не
-          заменяют проектную документацию.
-        </span>
-        <span className="font-mono tabular-nums text-[#3F5368]">.roomforge.json (v1)</span>
-      </footer>
     </div>
   );
 };

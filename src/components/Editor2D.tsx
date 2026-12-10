@@ -30,7 +30,9 @@ import {
   type RulerMeasurement,
 } from '../geometry/measurements';
 import { getOpeningSpanMeters, validateOpening } from '../geometry/validation';
+import { reanchorPositionRatio } from '../geometry/recognitionImport';
 import { getCatalogItem } from '../model/catalog';
+import { drawPlanSymbol } from './planSymbols';
 import { computeWheelPanDelta } from '../three/sceneCoords';
 import {
   DEFAULT_DOOR_HEIGHT_METERS,
@@ -1536,25 +1538,41 @@ export const Editor2D: React.FC<Editor2DProps> = ({
       ctx.translate(center.x, center.y);
       ctx.rotate(obj.rotationRadians);
 
-      ctx.fillStyle = isSelected ? '#DBEAFE' : spec.planFill;
-      ctx.strokeStyle = isSelected ? '#2563EB' : spec.planStroke;
-      ctx.lineWidth = isSelected ? 2.2 : 1.4;
-      ctx.fillRect(-wPx / 2, -dPx / 2, wPx, dPx);
-      ctx.strokeRect(-wPx / 2, -dPx / 2, wPx, dPx);
+      const symbolStroke = isSelected ? '#2563EB' : spec.planStroke;
+      const symbolShowsFront = drawPlanSymbol(ctx, obj.kind, wPx, dPx, {
+        fill: isSelected ? '#DBEAFE' : spec.planFill,
+        stroke: symbolStroke,
+        accent: isSelected ? '#1D4ED8' : spec.modelColor,
+        lineWidth: isSelected ? 2.2 : 1.4,
+      });
 
-      // Метка передней стороны (+Y в 2D = +Z в 3D)
-      ctx.beginPath();
-      ctx.moveTo(-Math.min(10, wPx * 0.25), dPx / 2 - 4);
-      ctx.lineTo(0, dPx / 2 - 1);
-      ctx.lineTo(Math.min(10, wPx * 0.25), dPx / 2 - 4);
-      ctx.stroke();
+      // Метка передней стороны (+Y в 2D = +Z в 3D), если обозначение её не показывает
+      if (!symbolShowsFront) {
+        ctx.strokeStyle = symbolStroke;
+        ctx.lineWidth = isSelected ? 1.6 : 1.2;
+        ctx.beginPath();
+        ctx.moveTo(-Math.min(8, wPx * 0.25), dPx / 2 - 4);
+        ctx.lineTo(0, dPx / 2 - 1);
+        ctx.lineTo(Math.min(8, wPx * 0.25), dPx / 2 - 4);
+        ctx.stroke();
+      }
 
       if (wPx >= 34 && dPx >= 18) {
         ctx.font = '500 10px "Plus Jakarta Sans", sans-serif';
-        ctx.fillStyle = '#0F172A';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(spec.nameRu, 0, 0, Math.max(20, wPx - 6));
+        const maxLabelWidth = Math.max(20, wPx - 6);
+        const labelWidth = Math.min(ctx.measureText(spec.nameRu).width, maxLabelWidth);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+        ctx.beginPath();
+        if (typeof ctx.roundRect === 'function') {
+          ctx.roundRect(-labelWidth / 2 - 3, -6.5, labelWidth + 6, 13, 3);
+        } else {
+          ctx.rect(-labelWidth / 2 - 3, -6.5, labelWidth + 6, 13);
+        }
+        ctx.fill();
+        ctx.fillStyle = '#0F172A';
+        ctx.fillText(spec.nameRu, 0, 0, maxLabelWidth);
       }
 
       ctx.restore();
@@ -1674,6 +1692,52 @@ export const Editor2D: React.FC<Editor2DProps> = ({
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
             ctx.fillText(label, mx, my);
+          }
+        }
+      }
+
+      // Распознанные проёмы: участок стены, где найден проём (дверь — бирюзовый, окно — голубой)
+      const proposalOpenings = recognitionProposal.openings ?? [];
+      if (proposalOpenings.length > 0) {
+        const segById = new Map(activeProposalSegments.map((s) => [s.id, s]));
+        const originalById = new Map(recognitionProposal.segments.map((s) => [s.id, s]));
+        for (const op of proposalOpenings) {
+          const seg = segById.get(op.segmentId);
+          if (!seg) continue;
+          const live = getLiveProposalEndpoints(seg);
+          const lenScene = distance2D(live.start, live.end);
+          if (lenScene <= 1e-6) continue;
+          // Проём остаётся на своём месте подложки, даже если концы стены сдвинуты
+          const ratio = reanchorPositionRatio(originalById.get(op.segmentId) ?? live, live, op.positionRatio);
+          if (!(ratio > 0 && ratio < 1)) continue;
+          const halfRatio = op.widthPx / 2 / lenScene;
+          const t0 = Math.max(0, ratio - halfRatio);
+          const t1 = Math.min(1, ratio + halfRatio);
+          const p0 = sceneToScreen({
+            x: live.start.x + (live.end.x - live.start.x) * t0,
+            y: live.start.y + (live.end.y - live.start.y) * t0,
+          });
+          const p1 = sceneToScreen({
+            x: live.start.x + (live.end.x - live.start.x) * t1,
+            y: live.start.y + (live.end.y - live.start.y) * t1,
+          });
+          const color = op.type === 'door' ? '#0E7490' : '#0284C7';
+          ctx.beginPath();
+          ctx.moveTo(p0.x, p0.y);
+          ctx.lineTo(p1.x, p1.y);
+          ctx.strokeStyle = '#FFFFFF';
+          ctx.lineWidth = 7;
+          ctx.stroke();
+          ctx.strokeStyle = color;
+          ctx.lineWidth = 3;
+          ctx.setLineDash(op.type === 'window' ? [3, 3] : []);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          for (const p of [p0, p1]) {
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, 3, 0, Math.PI * 2);
+            ctx.fillStyle = color;
+            ctx.fill();
           }
         }
       }

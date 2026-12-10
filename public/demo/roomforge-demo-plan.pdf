@@ -42,7 +42,7 @@ BT /F1 10 Tf 315 64 Td (10.00 m) Tj ET
 endstream
 endobj
 7 0 obj
-<< /Length 495 >>
+<< /Length 786 >>
 stream
 1 1 1 rg
 0 0 842 595 re f
@@ -52,11 +52,22 @@ stream
 BT /F1 14 Tf 180 545 Td (RoomForge Demo Plan - Page 2: Studio Room 6m x 4m) Tj ET
 BT /F1 10 Tf 180 526 Td (Outer contour: 6.00 m x 4.00 m = 24.0 m2) Tj ET
 0.08 0.1 0.14 rg
-180 452 480 12 re f
-180 136 480 12 re f
+180 452 240 12 re f
+540 452 120 12 re f
+180 136 300 12 re f
+552 136 108 12 re f
 180 136 12 328 re f
 648 136 12 328 re f
-336 142 9 316 re f
+336 142 9 58 re f
+336 272 9 186 re f
+0.08 0.1 0.14 RG 1.5 w
+420 452.75 m 540 452.75 l S
+420 458 m 540 458 l S
+420 463.25 m 540 463.25 l S
+480 148 m 480 220 l S
+480 220 m 519.77 220 552 187.77 552 148 c S
+345 272 m 417 272 l S
+417 272 m 417 232.23 384.77 200 345 200 c S
 0.2 0.35 0.65 RG 1.5 w
 180 76 m 660 76 l S
 180 70 m 180 82 l S
@@ -78,5 +89,5 @@ xref
 trailer
 << /Size 8 /Root 1 0 R >>
 startxref
-1596
+1887
 %%EOF

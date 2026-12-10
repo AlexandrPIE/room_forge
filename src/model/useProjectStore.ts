@@ -3,6 +3,10 @@ import {
   computeCalibration,
   resizeWallFromStart,
 } from '../geometry/math';
+import {
+  buildRecognizedFloorAdditions,
+  type RecognizedFloorAdditions,
+} from '../geometry/recognitionImport';
 import { detectRooms } from '../geometry/rooms';
 import {
   validateFloorObject,
@@ -27,8 +31,10 @@ import {
   DEFAULT_WINDOW_WIDTH_METERS,
 } from './defaults';
 import type {
+  DetectedOpening,
   DetectedWallSegment,
   FloorBackground,
+  FloorCalibration,
   FloorObject,
   FurnitureKind,
   Opening,
@@ -121,9 +127,10 @@ export function useProjectStore(initialProject?: RoomForgeProject) {
   }, [replaceProject]);
 
   const loadPdfAsNewProject = useCallback(
-    (name: string, background: FloorBackground) => {
-      replaceProject(createPdfProject(name, background), true);
-      setTool('calibrate');
+    (name: string, background: FloorBackground, calibration: FloorCalibration | null = null) => {
+      // Уверенная автокалибровка задаётся сразу при создании проекта (один шаг, без истории)
+      replaceProject(createPdfProject(name, background, calibration), true);
+      setTool(calibration ? 'select' : 'calibrate');
     },
     [replaceProject],
   );
@@ -236,31 +243,33 @@ export function useProjectStore(initialProject?: RoomForgeProject) {
     [commitChange],
   );
 
+  /**
+   * Переносит подтверждённое распознавание в модель одним шагом истории: стены (с толщиной
+   * по растру при известном масштабе) и проёмы. Каждая стена и каждый проём проходят валидацию;
+   * не прошедшие проверку проёмы пропускаются и учитываются в `openingsSkipped`.
+   */
   const applyRecognizedWalls = useCallback(
-    (segments: DetectedWallSegment[]) => {
-      if (segments.length === 0) return;
-      const newWalls: Wall[] = [];
-      for (const seg of segments) {
-        const candidate: Wall = {
-          id: createEntityId('wall'),
-          start: { x: seg.start.x, y: seg.start.y },
-          end: { x: seg.end.x, y: seg.end.y },
-          thicknessMeters: DEFAULT_WALL_THICKNESS_METERS,
-          heightMeters: DEFAULT_WALL_HEIGHT_METERS,
-        };
-        const check = validateWall(candidate, project.floor.calibration);
-        if (check.valid) {
-          newWalls.push(candidate);
-        }
-      }
-      if (newWalls.length === 0) return;
+    (
+      segments: DetectedWallSegment[],
+      openings: DetectedOpening[] = [],
+    ): RecognizedFloorAdditions | null => {
+      if (segments.length === 0) return null;
+      const additions = buildRecognizedFloorAdditions(
+        segments,
+        openings,
+        project.floor.calibration,
+        createEntityId,
+      );
+      if (additions.walls.length === 0) return additions;
       commitChange((prev) => ({
         ...prev,
         floor: {
           ...prev.floor,
-          walls: [...prev.floor.walls, ...newWalls],
+          walls: [...prev.floor.walls, ...additions.walls],
+          openings: [...prev.floor.openings, ...additions.openings],
         },
       }));
+      return additions;
     },
     [project.floor.calibration, commitChange],
   );
@@ -448,6 +457,32 @@ export function useProjectStore(initialProject?: RoomForgeProject) {
     [project.floor.walls, project.floor.openings, commitChange],
   );
 
+  /**
+   * Применяет готовый масштаб (например, найденный автокалибровкой по тексту PDF).
+   * Те же правила, что у калибровки по двум точкам: положительный конечный масштаб
+   * и проверка, что все проёмы остаются допустимыми.
+   */
+  const applyCalibrationValue = useCallback(
+    (calibration: FloorCalibration): ValidationResult => {
+      const mpu = calibration.metersPerUnit;
+      if (!Number.isFinite(mpu) || mpu <= 0 || mpu > 1000) {
+        return { valid: false, error: 'Найденный масштаб некорректен. Выполните калибровку по двум точкам.' };
+      }
+      const openingsCheck = validateRecalibrationOpenings(
+        project.floor.walls,
+        project.floor.openings,
+        calibration,
+      );
+      if (!openingsCheck.valid) return openingsCheck;
+      commitChange((prev) => ({
+        ...prev,
+        floor: { ...prev.floor, calibration: { ...calibration } },
+      }));
+      return { valid: true };
+    },
+    [project.floor.walls, project.floor.openings, commitChange],
+  );
+
   // Автоматический расчёт замкнутых помещений и площадей
   const roomDetection = useMemo(
     () => detectRooms(project.floor.walls, project.floor.calibration),
@@ -485,6 +520,7 @@ export function useProjectStore(initialProject?: RoomForgeProject) {
     updateObject,
     deleteObject,
     applyCalibration,
+    applyCalibrationValue,
     rooms: roomDetection.rooms,
     roomWarnings: roomDetection.warnings,
   };

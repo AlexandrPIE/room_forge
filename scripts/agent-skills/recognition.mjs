@@ -48,7 +48,9 @@ function fixture(name) {
       pixel(index % width, Math.floor(index / width), 35)
     }
   }
-  return { truth, input: { rgba, width, height, originalWidthPx: 480, originalHeightPx: 320 } }
+  // A stroke drawn at pixel index p covers [p, p + 1): its centreline in source units is (p + 0.5) / scale.
+  const axisTruth = truth.map(line => line.map(v => (Math.round(v * scale) + 0.5) / scale))
+  return { truth: axisTruth, input: { rgba, width, height, originalWidthPx: 480, originalHeightPx: 320 } }
 }
 function error(a, b) {
   const direct = Math.max(Math.hypot(a[0]-b[0], a[1]-b[1]), Math.hypot(a[2]-b[2], a[3]-b[3]))

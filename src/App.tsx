@@ -15,9 +15,18 @@ import { PropertiesPanel } from './components/PropertiesPanel';
 import { StartScreen } from './components/StartScreen';
 import { ToolbarSidebar } from './components/ToolbarSidebar';
 import { Viewer3D, type Viewer3DHandle } from './components/Viewer3D';
+import { reanchorDetectedOpenings } from './geometry/recognitionImport';
 import { createBlankProject, createDemoMallProject } from './model/defaults';
+import {
+  calibrationFromResult,
+  runAutoCalibration,
+} from './calibration/autoCalibrationService';
 import type {
+  AutoCalibrationResult,
+  DetectedOpening,
   DetectedWallSegment,
+  FloorBackground,
+  PdfCalibrationContext,
   Point2D,
   RecognitionMode,
   RecognitionProposal,
@@ -47,6 +56,7 @@ type PendingConfirm =
   | { kind: 'replace-project'; title: string; message: string; onProceed: () => void }
   | { kind: 'delete-wall'; wallId: string; openingCount: number }
   | { kind: 'recalibrate'; pointA: Point2D; pointB: Point2D; distanceMeters: number }
+  | { kind: 'auto-calibrate'; result: AutoCalibrationResult; needsRecalibrationWarning: boolean }
   | null;
 
 type RecognitionEditAction =
@@ -92,6 +102,25 @@ function getInitialScreen(): { screen: 'start' | 'workspace'; initialProject: 'b
   return { screen: 'start', initialProject: 'blank' };
 }
 
+
+/** Краткая сводка найденных проёмов по признакам для уведомления (без «процентов уверенности»). */
+function describeDetectedOpenings(openings: DetectedOpening[]): string {
+  if (openings.length === 0) return '';
+  const doors = openings.filter((o) => o.type === 'door').length;
+  const windows = openings.length - doors;
+  const byArc = openings.filter((o) => o.evidence === 'door-arc').length;
+  const byGlass = openings.filter((o) => o.evidence === 'window-lines').length;
+  const byGap = openings.filter((o) => o.evidence === 'gap').length;
+  return `, проёмов: ${doors} дв. и ${windows} окон (по дуге — ${byArc}, по остеклению — ${byGlass}, по разрыву — ${byGap})`;
+}
+
+/** Масштаб в читаемом виде: «0.0141 м» или «1.41 см» на пиксель подложки */
+function formatMetersPerPx(metersPerUnit: number): string {
+  if (metersPerUnit >= 0.1) return `${metersPerUnit.toFixed(3)} м`;
+  if (metersPerUnit >= 0.001) return `${(metersPerUnit * 100).toFixed(2)} см`;
+  return `${(metersPerUnit * 1000).toFixed(3)} мм`;
+}
+
 export default function App() {
   const initialCfg = useRef(getInitialScreen()).current;
   const [screen, setScreen] = useState<'start' | 'workspace'>(initialCfg.screen);
@@ -105,6 +134,11 @@ export default function App() {
   const [rightSidebarWidth, setRightSidebarWidth] = useState(280);
   const [leftPinned, setLeftPinned] = useState(true);
   const [rightPinned, setRightPinned] = useState(true);
+  // Актуальные значения для горячей клавиши Ctrl/Cmd+B без пересоздания обработчика
+  const leftPinnedRef = useRef(leftPinned);
+  const rightPinnedRef = useRef(rightPinned);
+  leftPinnedRef.current = leftPinned;
+  rightPinnedRef.current = rightPinned;
   const [leftHovered, setLeftHovered] = useState(false);
   const [rightHovered, setRightHovered] = useState(false);
   const [splitRatio, setSplitRatio] = useState(0.5);
@@ -298,6 +332,13 @@ export default function App() {
   const [isRasterizingPdf, setIsRasterizingPdf] = useState(false);
 
   const [isRecognizing, setIsRecognizing] = useState(false);
+  // Текстовый слой страницы PDF для автокалибровки: живёт только в этом сеансе и привязан
+  // к конкретной подложке (в файл проекта не сохраняется)
+  const [pdfTextLayer, setPdfTextLayer] = useState<{
+    background: FloorBackground;
+    context: PdfCalibrationContext;
+  } | null>(null);
+  const [isAutoCalibrating, setIsAutoCalibrating] = useState(false);
   const [recognitionMode, setRecognitionMode] = useState<RecognitionMode>('balanced');
   const [recognitionProposal, setRecognitionProposal] = useState<RecognitionProposal | null>(null);
   const [erasedRecognitionIds, setErasedRecognitionIds] = useState<string[]>([]);
@@ -484,16 +525,44 @@ export default function App() {
       try {
         const background = await pdfSession.rasterizePage(pageNumber, 1800);
         const baseName = pdfSession.fileName.replace(/\.pdf$/i, '') || 'План по PDF';
+        // Текстовый слой и автокалибровка: масштаб применяется сразу только если он подтверждён
+        let textContext: PdfCalibrationContext | null = null;
+        let autoResult: AutoCalibrationResult | null = null;
+        try {
+          textContext = await pdfSession.extractCalibrationContext(
+            pageNumber,
+            background.widthPx,
+            background.heightPx,
+          );
+          autoResult = await runAutoCalibration(background, textContext);
+        } catch {
+          // Без текстового слоя импорт продолжается: масштаб задаётся вручную
+          textContext = null;
+          autoResult = null;
+        }
+        const autoCalibration =
+          autoResult && autoResult.confident ? calibrationFromResult(autoResult) : null;
         clearRecognitionState();
-        store.loadPdfAsNewProject(baseName, background);
+        store.loadPdfAsNewProject(baseName, background, autoCalibration);
+        setPdfTextLayer(textContext ? { background, context: textContext } : null);
         setShowBackground(true);
         setBackgroundOpacity(0.75);
         setScreen('workspace');
         setViewMode('2d');
         await closePdfSession();
-        showNotice(
-          `Загружена страница ${pageNumber} PDF. Выполните калибровку по двум точкам или запустите распознавание стен.`,
-        );
+        if (autoCalibration && autoResult) {
+          showNotice(
+            `Загружена страница ${pageNumber} PDF. Масштаб задан автоматически: ${autoResult.summaryRu} Проверьте его линейкой (M); при необходимости откалибруйте по двум точкам.`,
+          );
+        } else if (autoResult?.best) {
+          showNotice(
+            `Загружена страница ${pageNumber} PDF. ${autoResult.summaryRu} Нажмите «Автокалибровка», чтобы просмотреть и применить масштаб, или откалибруйте по двум точкам.`,
+          );
+        } else {
+          showNotice(
+            `Загружена страница ${pageNumber} PDF. Выполните калибровку по двум точкам или запустите распознавание стен.`,
+          );
+        }
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : 'Ошибка растеризации страницы PDF.';
         setErrorBanner(msg);
@@ -655,8 +724,12 @@ export default function App() {
             proposal.filteredOutCount && proposal.filteredOutCount > 0
               ? ` (отсечено ${proposal.filteredOutCount} лишних линий)`
               : '';
+          const deskewNote =
+            proposal.deskewDegrees && proposal.deskewDegrees !== 0
+              ? ` Перекос скана ${proposal.deskewDegrees.toFixed(1)}° выровнен.`
+              : '';
           showNotice(
-            `Найдено ${proposal.segments.length} стен${filteredNote}. Включена «Правка стен» — нажмите на стену, чтобы увидеть свойства или удалить её, двигайте концы и подтвердите справа.`,
+            `Найдено ${proposal.segments.length} стен${filteredNote}${describeDetectedOpenings(proposal.openings ?? [])}.${deskewNote} Включена «Правка стен» — нажмите на стену, чтобы увидеть свойства или удалить её, двигайте концы и подтвердите справа.`,
           );
         }
       } catch (err: unknown) {
@@ -776,17 +849,37 @@ export default function App() {
     const finalSegments: DetectedWallSegment[] = activeProposalSegments.map(
       ({ id, start, end, estimatedThicknessPx }) => ({ id, start, end, estimatedThicknessPx }),
     );
-    if (finalSegments.length > 0) {
-      store.applyRecognizedWalls(finalSegments);
-    }
+    // Проёмы оставленных стен, привязанные к месту на подложке (концы стен могли быть сдвинуты)
+    const finalOpenings = reanchorDetectedOpenings(
+      recognitionProposal.openings ?? [],
+      recognitionProposal.segments,
+      finalSegments,
+    );
+    const additions =
+      finalSegments.length > 0 ? store.applyRecognizedWalls(finalSegments, finalOpenings) : null;
     clearRecognitionState();
     store.setTool('select');
     setViewMode('split');
-    showNotice(
-      finalSegments.length > 0
-        ? `Подтверждено и добавлено стен: ${finalSegments.length}. Включён режим 2D + 3D, все инструменты разблокированы.`
-        : 'Стены не добавлены. Включён режим 2D + 3D, все инструменты разблокированы.',
-    );
+    if (!additions || additions.walls.length === 0) {
+      showNotice('Стены не добавлены. Включён режим 2D + 3D, все инструменты разблокированы.');
+      return;
+    }
+    const doors = additions.openings.filter((o) => o.type === 'door').length;
+    const windows = additions.openings.length - doors;
+    const parts = [`Подтверждено и добавлено стен: ${additions.walls.length}`];
+    if (additions.openings.length > 0) {
+      const ev = additions.evidenceCounts;
+      parts.push(
+        `проёмов: ${doors} дв. и ${windows} окон (по дуге — ${ev['door-arc']}, по остеклению — ${ev['window-lines']}, по разрыву — ${ev.gap})`,
+      );
+    }
+    if (additions.doorGapsKept > 0) {
+      parts.push(`дверные разрывы сохранены в стенах: ${additions.doorGapsKept} (откалибруйте масштаб, чтобы двери и окна переносились как проёмы)`);
+    }
+    if (additions.openingsSkipped > 0) {
+      parts.push(`пропущено проёмов: ${additions.openingsSkipped}`);
+    }
+    showNotice(`${parts.join('; ')}. Включён режим 2D + 3D, все инструменты разблокированы.`);
   }, [recognitionProposal, activeProposalSegments, clearRecognitionState, store, showNotice]);
 
   const handleCancelRecognition = useCallback(() => {
@@ -833,6 +926,63 @@ export default function App() {
     [store, showNotice],
   );
 
+  // --- Автокалибровка по текстовому слою PDF ---
+  const autoCalibrationAvailable =
+    pdfTextLayer !== null && pdfTextLayer.background === store.project.floor.background;
+  // Текущая подложка для проверки после асинхронного поиска: проект мог смениться за это время
+  const currentFloorRef = useRef(store.project.floor);
+  currentFloorRef.current = store.project.floor;
+
+  const handleRunAutoCalibration = useCallback(async () => {
+    const background = store.project.floor.background;
+    if (!pdfTextLayer || !background || pdfTextLayer.background !== background) {
+      setErrorBanner(
+        'Текстовый слой этой подложки недоступен: загрузите PDF заново или откалибруйте масштаб по двум точкам.',
+      );
+      return;
+    }
+    if (recognitionProposal) {
+      setErrorBanner('Сначала подтвердите или отмените предварительное распознавание в правой панели.');
+      return;
+    }
+    setIsAutoCalibrating(true);
+    try {
+      const result = await runAutoCalibration(background, pdfTextLayer.context);
+      const floor = currentFloorRef.current;
+      if (floor.background !== background) {
+        // Пока искался масштаб, открыт другой проект — результат к нему не относится
+        return;
+      }
+      if (!result.best) {
+        showNotice(result.summaryRu);
+        return;
+      }
+      const hasGeometry = floor.walls.length > 0 || floor.objects.length > 0;
+      const alreadyCalibrated = floor.calibration !== null;
+      // Без подтверждения — только подтверждённый масштаб на пустом некалиброванном плане
+      if (result.confident && !alreadyCalibrated && !hasGeometry) {
+        const calibration = calibrationFromResult(result);
+        const res = calibration ? store.applyCalibrationValue(calibration) : { valid: false };
+        if (res.valid) {
+          store.setTool('select');
+          showNotice(`Масштаб задан автоматически: ${result.summaryRu}`);
+        } else {
+          setErrorBanner(res.error ?? 'Не удалось применить найденный масштаб.');
+        }
+        return;
+      }
+      setPendingConfirm({
+        kind: 'auto-calibrate',
+        result,
+        needsRecalibrationWarning: alreadyCalibrated && hasGeometry,
+      });
+    } catch (err: unknown) {
+      setErrorBanner(err instanceof Error ? err.message : 'Не удалось выполнить автокалибровку.');
+    } finally {
+      setIsAutoCalibrating(false);
+    }
+  }, [pdfTextLayer, recognitionProposal, store, showNotice]);
+
   // --- Горячие клавиши рабочей области ---
   useEffect(() => {
     if (screen !== 'workspace') return;
@@ -844,16 +994,43 @@ export default function App() {
           target.tagName === 'TEXTAREA' ||
           target.tagName === 'SELECT' ||
           target.isContentEditable);
+      // Delete/Backspace в поле ввода правят текст; в выпадающем списке, флажке или ползунке
+      // они ничего не делают — там клавиша удаляет выделенный элемент плана
+      const isTextEntry =
+        target &&
+        ((target.tagName === 'INPUT' &&
+          !['checkbox', 'radio', 'range', 'button', 'submit', 'color'].includes(
+            (target as HTMLInputElement).type,
+          )) ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable);
+      const isDeleteKey = e.key === 'Delete' || e.key === 'Backspace';
+      // Буква физической клавиши (KeyZ → 'z'): сочетания работают на любой раскладке,
+      // в том числе на русской, где Cmd+Z даёт e.key = 'я'
+      const key = e.code.startsWith('Key') ? e.code.slice(3).toLowerCase() : e.key.toLowerCase();
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      if ((e.ctrlKey || e.metaKey) && key === 's') {
         e.preventDefault();
         handleSaveProject();
         return;
       }
+      // Ctrl/Cmd+B: скрыть обе боковые панели или вернуть их (работает и из полей ввода)
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && key === 'b') {
+        e.preventDefault();
+        const anyPinned = leftPinnedRef.current || rightPinnedRef.current;
+        setLeftPinned(!anyPinned);
+        setRightPinned(!anyPinned);
+        setLeftHovered(false);
+        setRightHovered(false);
+        return;
+      }
 
-      if (isEditable) return;
+      if (isTextEntry || (isEditable && !isDeleteKey)) return;
+      // Пока открыт диалог подтверждения, правка проекта горячими клавишами недоступна:
+      // иначе Undo/Redo изменят проект, к которому относится текст диалога
+      if (pendingConfirm) return;
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+      if ((e.ctrlKey || e.metaKey) && key === 'z') {
         e.preventDefault();
         if (recognitionProposal) {
           if (!e.shiftKey) handleUndoRecognitionEdit();
@@ -863,15 +1040,24 @@ export default function App() {
         else store.undo();
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+      if ((e.ctrlKey || e.metaKey) && key === 'y') {
         e.preventDefault();
         if (recognitionProposal) return;
         store.redo();
         return;
       }
 
-      const key = e.key.toLowerCase();
+      // Прочие сочетания с Ctrl/Cmd (копирование, обновление страницы…) — браузеру
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (recognitionProposal) {
+        if (isDeleteKey) {
+          // Выделенный отрезок предварительного распознавания удаляется из предложения
+          if (selectedProposalId) {
+            e.preventDefault();
+            handleRemoveRecognitionSegment(selectedProposalId);
+          }
+          return;
+        }
         if (key === 'e') {
           store.setTool('wall-edit');
         } else if (key === 'h') {
@@ -892,10 +1078,14 @@ export default function App() {
       else if (key === 'm') store.setTool('measure');
       else if (key === 'c') store.setTool('calibrate');
       else if (key === 'h') store.setTool('pan');
-      else if (e.key === 'Delete' || e.key === 'Backspace') {
+      else if (isDeleteKey) {
         if (!store.selection) return;
-        // Стены удаляются только по нажатию красной кнопки «Удалить» в панели свойств
-        if (store.selection.type === 'opening') {
+        // Delete/Backspace удаляют любой выделенный элемент. Стена — как кнопкой «Удалить»:
+        // при наличии проёмов сначала подтверждение (ConfirmDialog)
+        if (store.selection.type === 'wall') {
+          e.preventDefault();
+          handleRequestDeleteWall(store.selection.id);
+        } else if (store.selection.type === 'opening') {
           e.preventDefault();
           store.deleteOpening(store.selection.id);
         } else if (store.selection.type === 'object') {
@@ -910,8 +1100,12 @@ export default function App() {
     screen,
     store,
     recognitionProposal,
+    pendingConfirm,
+    selectedProposalId,
     handleSaveProject,
     handleUndoRecognitionEdit,
+    handleRemoveRecognitionSegment,
+    handleRequestDeleteWall,
   ]);
 
   // Скрытые файловые инпуты, общие для обоих экранов
@@ -1229,6 +1423,11 @@ export default function App() {
                     isRecognizing={isRecognizing}
                     recognitionMode={recognitionMode}
                     recognitionLocked={Boolean(recognitionProposal)}
+                    autoCalibrationAvailable={autoCalibrationAvailable}
+                    isAutoCalibrating={isAutoCalibrating}
+                    onRunAutoCalibration={() => {
+                      void handleRunAutoCalibration();
+                    }}
                     onSelectTool={(t) => {
                       if (recognitionProposal && t !== 'wall-edit' && t !== 'pan') {
                         setErrorBanner(
@@ -1574,6 +1773,39 @@ export default function App() {
             const id = pendingConfirm.wallId;
             setPendingConfirm(null);
             store.deleteWall(id);
+          }}
+        />
+      )}
+
+      {pendingConfirm?.kind === 'auto-calibrate' && pendingConfirm.result.best && (
+        <ConfirmDialog
+          title={
+            pendingConfirm.needsRecalibrationWarning
+              ? 'Повторная калибровка по тексту PDF'
+              : 'Применить найденный масштаб?'
+          }
+          message={[
+            pendingConfirm.result.summaryRu,
+            `Масштаб: 1 px подложки = ${formatMetersPerPx(pendingConfirm.result.best.metersPerUnit)}.`,
+            `Найденные признаки: ${pendingConfirm.result.candidates.map((c) => c.descriptionRu).join('; ')}.`,
+            pendingConfirm.needsRecalibrationWarning
+              ? 'Повторная калибровка изменит реальные размеры стен, помещений и 3D-модели; габариты мебели сохранятся в метрах.'
+              : 'Проверьте масштаб линейкой (M) по известному размеру.',
+          ].join(' ')}
+          confirmLabel="Применить масштаб"
+          onCancel={() => setPendingConfirm(null)}
+          onConfirm={() => {
+            const calibration = calibrationFromResult(pendingConfirm.result);
+            setPendingConfirm(null);
+            const res = calibration ? store.applyCalibrationValue(calibration) : { valid: false };
+            if (!res.valid) {
+              setErrorBanner(
+                ('error' in res && res.error) || 'Не удалось применить найденный масштаб.',
+              );
+            } else {
+              store.setTool('select');
+              showNotice('Масштаб по тексту PDF применён. Размеры стен и площадей пересчитаны.');
+            }
           }}
         />
       )}

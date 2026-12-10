@@ -1,7 +1,7 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import workerSrc from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { MAX_PDF_FILE_SIZE_BYTES } from '../model/defaults';
-import type { FloorBackground } from '../model/types';
+import type { FloorBackground, PdfCalibrationContext, PdfTextItem } from '../model/types';
 
 // Настройка локального воркера PDF.js без внешних CDN
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerSrc;
@@ -11,6 +11,11 @@ export interface LoadedPdfSession {
   numPages: number;
   renderThumbnail: (pageNumber: number, maxWidthPx?: number) => Promise<string>;
   rasterizePage: (pageNumber: number, maxDimensionPx?: number) => Promise<FloorBackground>;
+  /**
+   * Текстовый слой страницы в пикселях подложки — для автокалибровки масштаба.
+   * Вызывать до `dispose()`, с размерами уже растеризованной подложки.
+   */
+  extractCalibrationContext: (pageNumber: number, widthPx: number, heightPx: number) => Promise<PdfCalibrationContext>;
   dispose: () => Promise<void>;
 }
 
@@ -124,6 +129,63 @@ export async function loadPdfFromBuffer(
         widthPx,
         heightPx,
       };
+    },
+    async extractCalibrationContext(
+      pageNumber: number,
+      widthPx: number,
+      heightPx: number,
+    ): Promise<PdfCalibrationContext> {
+      const safePage = Math.max(1, Math.min(pdfDoc.numPages, pageNumber));
+      const page = await pdfDoc.getPage(safePage);
+      try {
+        const baseViewport = page.getViewport({ scale: 1 });
+        // Тот же масштаб, что при растеризации: координаты текста совпадают с пикселями подложки
+        const pxPerPt = widthPx / Math.max(1, baseViewport.width);
+        const viewport = page.getViewport({ scale: pxPerPt });
+        const content = await page.getTextContent();
+        const textItems: PdfTextItem[] = [];
+        for (const raw of content.items) {
+          if (!('str' in raw)) continue;
+          const text = raw.str;
+          if (!text || !text.trim()) continue;
+          // Матрица текста в координатах подложки (Y вниз); начало — точка на базовой линии
+          const m = pdfjsLib.Util.transform(viewport.transform, raw.transform) as number[];
+          const fontHeight = Math.hypot(m[2], m[3]);
+          if (!Number.isFinite(fontHeight) || fontHeight <= 0) continue;
+          const angleRad = Math.atan2(m[1], m[0]);
+          const ux = Math.cos(angleRad);
+          const uy = Math.sin(angleRad);
+          const length = raw.width * pxPerPt;
+          // «Вверх» от базовой линии в системе с осью Y вниз
+          const upX = uy;
+          const upY = -ux;
+          const ox = m[4];
+          const oy = m[5];
+          const xs = [ox, ox + ux * length, ox + upX * fontHeight, ox + ux * length + upX * fontHeight];
+          const ys = [oy, oy + uy * length, oy + upY * fontHeight, oy + uy * length + upY * fontHeight];
+          const minX = Math.min(...xs);
+          const minY = Math.min(...ys);
+          textItems.push({
+            text,
+            x: minX,
+            y: minY,
+            width: Math.abs(ux) >= Math.abs(uy) ? length : fontHeight,
+            height: Math.abs(ux) >= Math.abs(uy) ? fontHeight : length,
+            angleDeg: Math.round((angleRad * 180) / Math.PI),
+          });
+        }
+        return {
+          pageNumber: safePage,
+          pageWidthPt: baseViewport.width,
+          pageHeightPt: baseViewport.height,
+          widthPx,
+          heightPx,
+          pxPerPt,
+          textItems,
+        };
+      } finally {
+        page.cleanup();
+      }
     },
     async dispose(): Promise<void> {
       await pdfDoc.cleanup();

@@ -1,4 +1,4 @@
-import type { FloorBackground, RoomForgeProject } from './types';
+import type { FloorBackground, FloorCalibration, RoomForgeProject } from './types';
 
 export const DEFAULT_WALL_HEIGHT_METERS = 3.0;
 export const DEFAULT_WALL_THICKNESS_METERS = 0.15;
@@ -47,14 +47,18 @@ export function createBlankProject(name = 'Новый проект'): RoomForgeP
  * Создаёт проект на основе растеризованной страницы PDF.
  * Калибровка отсутствует до явного задания масштаба пользователем.
  */
-export function createPdfProject(name: string, background: FloorBackground): RoomForgeProject {
+export function createPdfProject(
+  name: string,
+  background: FloorBackground,
+  calibration: FloorCalibration | null = null,
+): RoomForgeProject {
   return {
     format: 'roomforge',
     version: 1,
     name: name.trim() || 'План по PDF',
     floor: {
       background,
-      calibration: null,
+      calibration,
       walls: [],
       openings: [],
       objects: [],

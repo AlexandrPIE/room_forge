@@ -194,3 +194,213 @@ test('detectWallsFromImageData на пустом белом изображени
   assert.equal(proposal.segments.length, 0);
   assert.ok(Boolean(proposal.message && proposal.message.length > 0));
 });
+
+test('дверь без дуги у угла: стена замыкается до угла, разрыв становится проёмом', () => {
+  const width = 800;
+  const height = 600;
+  const rgba = new Uint8ClampedArray(width * height * 4).fill(255);
+  // Комната 600 x 400 со стенами 10 px; северная стена начинается в 80 px от западной (x = 185)
+  fillRect(rgba, width, height, 185, 95, 520, 10); // северная, с дверным разрывом 105..185 у угла
+  fillRect(rgba, width, height, 95, 495, 610, 10); // южная
+  fillRect(rgba, width, height, 95, 95, 10, 410); // западная
+  fillRect(rgba, width, height, 695, 95, 10, 410); // восточная
+  fillRect(rgba, width, height, 295, 105, 10, 390); // перегородка
+  const proposal = detectWallsFromImageData({
+    rgba,
+    width,
+    height,
+    originalWidthPx: width,
+    originalHeightPx: height,
+    mode: 'balanced',
+  });
+  const north = proposal.segments.find((s) => Math.abs(s.start.y - 100) < 2 && Math.abs(s.end.y - 100) < 2);
+  assert.ok(north, 'северная стена найдена');
+  assert.ok(Math.min(north.start.x, north.end.x) <= 102, `северная стена доходит до угла: ${north.start.x}`);
+  const doors = (proposal.openings ?? []).filter((o) => o.segmentId === north.id);
+  assert.equal(doors.length, 1);
+  assert.equal(doors[0].type, 'door');
+  assert.equal(doors[0].evidence, 'gap');
+  const len = Math.abs(north.end.x - north.start.x);
+  const centerX = Math.min(north.start.x, north.end.x) + doors[0].positionRatio * len;
+  assert.ok(Math.abs(centerX - 145) <= 3, `центр двери ≈ 145, получено ${centerX}`);
+  assert.ok(Math.abs(doors[0].widthPx - 80) <= 3, `ширина двери ≈ 80, получено ${doors[0].widthPx}`);
+});
+
+test('плотная наклонная штриховка не замедляет поиск диагональных стен (лист 1600 x 1130)', () => {
+  const width = 1600;
+  const height = 1130;
+  const rgba = new Uint8ClampedArray(width * height * 4).fill(255);
+  let seed = 12345;
+  const rnd = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32;
+  const stroke = (ax: number, ay: number, bx: number, by: number, t: number) => {
+    const len = Math.hypot(bx - ax, by - ay);
+    const ux = (bx - ax) / len;
+    const uy = (by - ay) / len;
+    const pad = t / 2 + 2;
+    for (let y = Math.floor(Math.min(ay, by) - pad); y <= Math.max(ay, by) + pad; y++) {
+      for (let x = Math.floor(Math.min(ax, bx) - pad); x <= Math.max(ax, bx) + pad; x++) {
+        if (x < 0 || y < 0 || x >= width || y >= height) continue;
+        const px = x + 0.5 - ax;
+        const py = y + 0.5 - ay;
+        const along = px * ux + py * uy;
+        if (along < -t / 2 || along > len + t / 2 || Math.abs(-px * uy + py * ux) > t / 2) continue;
+        const o = (y * width + x) * 4;
+        rgba[o] = rgba[o + 1] = rgba[o + 2] = 30;
+      }
+    }
+  };
+  stroke(80, 80, 1520, 80, 14);
+  stroke(1520, 80, 1520, 1050, 14);
+  stroke(1520, 1050, 80, 1050, 14);
+  stroke(80, 1050, 80, 80, 14);
+  // 2500 коротких толстых наклонных штрихов (≈ 45 % листа в чернилах)
+  for (let i = 0; i < 2500; i++) {
+    const x = 120 + rnd() * 1360;
+    const y = 120 + rnd() * 890;
+    const len = 20 + rnd() * 40;
+    const angle = ((rnd() < 0.5 ? 1 : 3) * Math.PI) / 4 + (rnd() - 0.5) * 0.6;
+    stroke(x, y, x + len * Math.cos(angle), y + len * Math.sin(angle), 6 + rnd() * 6);
+  }
+  const started = performance.now();
+  const proposal = detectWallsFromImageData({
+    rgba,
+    width,
+    height,
+    originalWidthPx: width,
+    originalHeightPx: height,
+    mode: 'balanced',
+  });
+  const elapsed = performance.now() - started;
+  // До исправления этап Хафа занимал ≈ 6.4 с; таймаут Worker — 20 с
+  assert.ok(elapsed < 3000, `распознавание заняло ${Math.round(elapsed)} мс`);
+  assert.ok(proposal.segments.length >= 4, 'контур листа найден');
+});
+
+/** Цветной план ТЦ: заливка помещений, тонкие бордовые стены (как на планах арендаторов) */
+function mallCanvas(width: number, height: number): Uint8ClampedArray {
+  return new Uint8ClampedArray(width * height * 4).fill(255);
+}
+const WALL_RGB = [123, 30, 30] as const;
+const FILL_RGB = [205, 239, 200] as const;
+function mallWall(rgba: Uint8ClampedArray, width: number, height: number, x0: number, y0: number, w: number, h: number) {
+  fillRect(rgba, width, height, x0, y0, w, h, WALL_RGB[0], WALL_RGB[1], WALL_RGB[2]);
+}
+function mallFill(rgba: Uint8ClampedArray, width: number, height: number, x0: number, y0: number, w: number, h: number) {
+  fillRect(rgba, width, height, x0, y0, w, h, FILL_RGB[0], FILL_RGB[1], FILL_RGB[2]);
+}
+function detectMall(rgba: Uint8ClampedArray, width: number, height: number) {
+  return detectWallsFromImageData({ rgba, width, height, originalWidthPx: width, originalHeightPx: height, mode: 'balanced' });
+}
+const horizontalAt = (segments: Array<{ start: { x: number; y: number }; end: { x: number; y: number } }>, y: number) =>
+  segments.filter((s) => Math.abs(s.start.y - y) < 3 && Math.abs(s.end.y - y) < 3);
+
+test('наружная стена по краю листа не принимается за рамку, если к ней примыкают стены', () => {
+  const width = 900;
+  const height = 600;
+  const rgba = mallCanvas(width, height);
+  // Ряд магазинов вдоль верхнего края листа: стена y = 0..4 на всю ширину
+  mallFill(rgba, width, height, 0, 0, width, 220);
+  mallWall(rgba, width, height, 0, 0, width, 5);
+  mallWall(rgba, width, height, 0, 0, 5, 220);
+  mallWall(rgba, width, height, width - 5, 0, 5, 220);
+  for (const x of [220, 450, 680]) mallWall(rgba, width, height, x, 0, 5, 220);
+  mallWall(rgba, width, height, 0, 215, width, 5);
+  const proposal = detectMall(rgba, width, height);
+  const top = horizontalAt(proposal.segments, 3);
+  assert.equal(top.length, 1, 'верхняя наружная стена найдена');
+  assert.ok(Math.abs(top[0].end.x - top[0].start.x) > width * 0.9);
+  // Верх, низ, две боковые стены по краям листа и три перегородки
+  assert.equal(proposal.segments.length, 7);
+});
+
+test('«пунктирная» витрина из коротких простенков — одна стена с дверями, коридор между блоками не перекрыт', () => {
+  // Меньшая сторона 800 px: «чистый» разрыв до 4 % листа (32 px) правдоподобен как дверь
+  const width = 1000;
+  const height = 800;
+  const rgba = mallCanvas(width, height);
+  // Два блока магазинов, верхние стены коллинеарны (y = 150..154), коридор x = 425..449 (25 px)
+  mallFill(rgba, width, height, 100, 150, 325, 300);
+  mallFill(rgba, width, height, 450, 150, 350, 300);
+  for (const [x0, x1] of [
+    [100, 425],
+    [445, 800],
+  ]) {
+    mallWall(rgba, width, height, x0, 150, x1 - x0, 5); // верх
+    mallWall(rgba, width, height, x0, 445, x1 - x0, 5); // низ
+    mallWall(rgba, width, height, x1 - 5, 150, 5, 300); // правая
+  }
+  mallWall(rgba, width, height, 100, 150, 5, 300); // левая стена левого блока
+  // Левая стена правого блока (витрина вдоль коридора): простенки по 20–35 px между дверями 26 px
+  for (const [y0, y1] of [
+    [150, 185],
+    [211, 240],
+    [266, 290],
+    [316, 345],
+    [371, 395],
+    [421, 450],
+  ]) {
+    mallWall(rgba, width, height, 445, y0, 5, y1 - y0);
+  }
+  const proposal = detectMall(rgba, width, height);
+  const storefront = proposal.segments.filter(
+    (s) => Math.abs(s.start.x - 447.5) < 3 && Math.abs(s.end.x - 447.5) < 3,
+  );
+  assert.equal(storefront.length, 1, 'витрина — одна стена');
+  assert.ok(Math.abs(storefront[0].end.y - storefront[0].start.y) > 280, 'витрина проходит через все двери');
+  const doors = (proposal.openings ?? []).filter((o) => o.segmentId === storefront[0].id);
+  assert.equal(doors.length, 5);
+  assert.ok(doors.every((o) => o.type === 'door' && o.evidence === 'gap'));
+  // Верхние стены двух блоков не склеены через коридор
+  const tops = horizontalAt(proposal.segments, 152.5);
+  assert.equal(tops.length, 2, `верхних стен: ${tops.length}`);
+  assert.ok(tops.every((s) => Math.abs(s.end.x - s.start.x) < 360));
+});
+
+test('на цветном плане серая штриховка лестницы и чёрные значки у стены не становятся стенами', () => {
+  const width = 900;
+  const height = 600;
+  const rgba = mallCanvas(width, height);
+  mallFill(rgba, width, height, 100, 100, 500, 400);
+  mallWall(rgba, width, height, 100, 100, 500, 5);
+  mallWall(rgba, width, height, 100, 495, 500, 5);
+  mallWall(rgba, width, height, 100, 100, 5, 400);
+  mallWall(rgba, width, height, 595, 100, 5, 400);
+  // Штриховка лестницы вплотную к правой стене снаружи: серые полосы 7 px длиной 36 px
+  for (let y = 200; y < 320; y += 12) fillRect(rgba, width, height, 600, y, 36, 7, 140, 140, 140);
+  // Чёрная рамка значка «выход», примыкающая к нижней стене
+  fillRect(rgba, width, height, 300, 500, 3, 30, 20, 20, 20);
+  fillRect(rgba, width, height, 324, 500, 3, 30, 20, 20, 20);
+  fillRect(rgba, width, height, 300, 527, 27, 3, 20, 20, 20);
+  const proposal = detectMall(rgba, width, height);
+  assert.equal(proposal.segments.length, 4, JSON.stringify(proposal.segments.map((s) => [s.start, s.end])));
+});
+
+test('короткий скос цвета стен у угла помещения распознаётся как наклонная стена', () => {
+  const width = 900;
+  const height = 600;
+  const rgba = mallCanvas(width, height);
+  mallFill(rgba, width, height, 100, 100, 500, 400);
+  mallWall(rgba, width, height, 100, 100, 500, 5);
+  mallWall(rgba, width, height, 100, 100, 5, 400);
+  mallWall(rgba, width, height, 595, 100, 5, 340); // правая стена до y = 440
+  mallWall(rgba, width, height, 100, 495, 440, 5); // нижняя стена до x = 540
+  // Скос 45° от (597, 440) к (540, 497), толщина ≈ 5 px
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const along = (x + 0.5 - 597.5 - (y + 0.5 - 440)) / Math.SQRT2;
+      const across = (x + 0.5 - 597.5 + (y + 0.5 - 440)) / Math.SQRT2;
+      if (Math.abs(across) <= 2.5 && along <= 0 && along >= -82) {
+        const o = (y * width + x) * 4;
+        rgba[o] = WALL_RGB[0];
+        rgba[o + 1] = WALL_RGB[1];
+        rgba[o + 2] = WALL_RGB[2];
+      }
+    }
+  }
+  const proposal = detectMall(rgba, width, height);
+  const diagonal = proposal.segments.find(
+    (s) => Math.abs(s.end.x - s.start.x) > 20 && Math.abs(s.end.y - s.start.y) > 20,
+  );
+  assert.ok(diagonal, 'наклонная стена найдена');
+  assert.equal(proposal.segments.length, 5);
+});

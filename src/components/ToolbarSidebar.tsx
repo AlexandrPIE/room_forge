@@ -12,10 +12,17 @@ import {
   PenTool,
   Ruler,
   ScanLine,
+  Scaling,
+  ChevronDown,
   Square,
   X,
 } from 'lucide-react';
-import { FURNITURE_CATALOG } from '../model/catalog';
+import {
+  CATALOG_CATEGORIES,
+  FURNITURE_CATALOG,
+  type CatalogCategory,
+  type CatalogItemSpec,
+} from '../model/catalog';
 import type { FloorBackground, FurnitureKind, RecognitionMode, ToolMode } from '../model/types';
 
 interface ToolbarSidebarProps {
@@ -36,6 +43,10 @@ interface ToolbarSidebarProps {
   onChangeRecognitionMode: (mode: RecognitionMode) => void;
   onRunRecognition: () => void;
   onCancelRecognitionJob: () => void;
+  /** Текстовый слой выбранной страницы PDF доступен (только сразу после импорта PDF в этом сеансе) */
+  autoCalibrationAvailable: boolean;
+  isAutoCalibrating: boolean;
+  onRunAutoCalibration: () => void;
 }
 
 const TOOL_BUTTONS: Array<{
@@ -50,14 +61,35 @@ const TOOL_BUTTONS: Array<{
   { mode: 'window', label: 'Окно', shortcut: 'N', icon: Square },
   { mode: 'wall-edit', label: 'Правка стен', shortcut: 'E', icon: Pencil },
   { mode: 'measure', label: 'Линейка', shortcut: 'M', icon: Ruler },
-  { mode: 'calibrate', label: 'Калибровка', shortcut: 'C', icon: MoveHorizontal },
+  {
+    mode: 'calibrate',
+    label: 'Калибровка',
+    shortcut: 'C',
+    icon: MoveHorizontal,
+  },
   { mode: 'pan', label: 'Перемещение', shortcut: 'H', icon: Hand },
 ];
 
-const RECOGNITION_MODES: Array<{ mode: RecognitionMode; label: string; hint: string }> = [
-  { mode: 'strict', label: 'Строгий', hint: 'Только толстые и несущие стены, минимум лишних линий' },
-  { mode: 'balanced', label: 'Баланс', hint: 'Отсекает размерные линии, мебель, рамку и шкалы' },
-  { mode: 'detailed', label: 'Подробно', hint: 'Включая тонкие перегородки и цветные чертежи' },
+const RECOGNITION_MODES: Array<{
+  mode: RecognitionMode;
+  label: string;
+  hint: string;
+}> = [
+  {
+    mode: 'strict',
+    label: 'Строгий',
+    hint: 'Только толстые и несущие стены, минимум лишних линий',
+  },
+  {
+    mode: 'balanced',
+    label: 'Баланс',
+    hint: 'Отсекает размерные линии, мебель, рамку и шкалы',
+  },
+  {
+    mode: 'detailed',
+    label: 'Подробно',
+    hint: 'Включая тонкие перегородки и цветные чертежи',
+  },
 ];
 
 export const ToolbarSidebar: React.FC<ToolbarSidebarProps> = ({
@@ -78,9 +110,23 @@ export const ToolbarSidebar: React.FC<ToolbarSidebarProps> = ({
   onChangeRecognitionMode,
   onRunRecognition,
   onCancelRecognitionJob,
+  autoCalibrationAvailable,
+  isAutoCalibrating,
+  onRunAutoCalibration,
 }) => {
-  const retailItems = FURNITURE_CATALOG.filter((c) => c.category === 'Торговое оборудование');
-  const homeItems = FURNITURE_CATALOG.filter((c) => c.category === 'Мебель');
+  const [collapsedCatalog, setCollapsedCatalog] =
+    React.useState<CatalogCollapseState>(readCatalogCollapseState);
+  const toggleCatalogSection = (category: CatalogCategory) => {
+    setCollapsedCatalog((prev) => {
+      const next = { ...prev, [category]: !prev[category] };
+      try {
+        window.localStorage.setItem(CATALOG_COLLAPSE_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Хранилище недоступно (приватный режим) — состояние живёт до перезагрузки
+      }
+      return next;
+    });
+  };
 
   return (
     <aside
@@ -186,7 +232,11 @@ export const ToolbarSidebar: React.FC<ToolbarSidebarProps> = ({
                 className="w-full px-2.5 py-1.5 text-xs rounded-[5px] border border-[#D1DCE5] hover:bg-[#EEF2F5] text-[#283B4E] flex items-center justify-between"
               >
                 <span className="flex items-center gap-1.5">
-                  {showBackground ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+                  {showBackground ? (
+                    <Eye className="w-3.5 h-3.5" />
+                  ) : (
+                    <EyeOff className="w-3.5 h-3.5" />
+                  )}
                   Видимость чертежа
                 </span>
                 <span className="text-[11px] font-medium text-[#465B70]">
@@ -213,6 +263,36 @@ export const ToolbarSidebar: React.FC<ToolbarSidebarProps> = ({
                 />
               </div>
 
+              {/* Автокалибровка масштаба по надписям и размерам из текстового слоя PDF */}
+              <div className="space-y-1">
+                <button
+                  type="button"
+                  data-testid="auto-calibration-button"
+                  onClick={onRunAutoCalibration}
+                  disabled={
+                    !autoCalibrationAvailable ||
+                    isAutoCalibrating ||
+                    isRecognizing ||
+                    recognitionLocked
+                  }
+                  title={
+                    autoCalibrationAvailable
+                      ? 'Найти масштаб по надписи «М 1:100», размерным подписям и масштабной линейке'
+                      : 'Текстовый слой доступен только сразу после импорта PDF в этом сеансе'
+                  }
+                  className="w-full px-2.5 py-1.5 text-xs rounded-[5px] border border-[#D1DCE5] hover:bg-[#EEF2F5] text-[#283B4E] font-semibold flex items-center justify-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+                >
+                  <Scaling className="w-3.5 h-3.5" />
+                  {isAutoCalibrating ? 'Поиск масштаба...' : 'Автокалибровка'}
+                </button>
+                {!autoCalibrationAvailable && (
+                  <p className="text-[11px] text-[#5A6F84] leading-snug">
+                    Для автокалибровки загрузите PDF заново: текст страницы не сохраняется в файле
+                    проекта.
+                  </p>
+                )}
+              </div>
+
               {/* Режим фильтрации при распознавании стен */}
               <div className="space-y-1">
                 <div className="text-[11px] font-medium text-[#465B70]">Фильтр распознавания</div>
@@ -231,9 +311,7 @@ export const ToolbarSidebar: React.FC<ToolbarSidebarProps> = ({
                         aria-pressed={active}
                         onClick={() => onChangeRecognitionMode(mode)}
                         className={`py-1 px-1 text-[11px] font-semibold rounded-[4px] transition-colors ${
-                          active
-                            ? 'bg-white text-[#102033]'
-                            : 'text-[#5A6F84] hover:text-[#102033]'
+                          active ? 'bg-white text-[#102033]' : 'text-[#5A6F84] hover:text-[#102033]'
                         }`}
                       >
                         {label}
@@ -275,81 +353,152 @@ export const ToolbarSidebar: React.FC<ToolbarSidebarProps> = ({
           </section>
         )}
 
-        {/* Каталог торгового оборудования */}
-        <section className="pt-4 border-t border-[#D1DCE5] space-y-2">
-          <div className="flex items-center justify-between gap-2 px-1">
-            <h2 className="text-xs font-semibold text-[#465B70] truncate">Торговое оборудование</h2>
-            <span className="text-[11px] text-[#5A6F84] whitespace-nowrap shrink-0">2D / 3D</span>
-          </div>
-          <div className="space-y-1">
-            {retailItems.map((item) => {
-              const active = !recognitionLocked && tool === 'object' && activeCatalogKind === item.kind;
-              return (
-                <button
-                  key={item.kind}
-                  type="button"
-                  disabled={recognitionLocked}
-                  title={
-                    recognitionLocked
-                      ? 'Сначала подтвердите или отмените распознавание стен'
-                      : undefined
-                  }
-                  onClick={() => onSelectCatalogKind(item.kind)}
-                  aria-pressed={active}
-                  className={`w-full px-2.5 py-2 rounded-[5px] text-left border transition-colors flex items-center justify-between gap-2 ${
-                    recognitionLocked
-                      ? 'bg-[#F5F8FA] border-[#D1DCE5] text-[#94A6B8] opacity-60 cursor-not-allowed'
-                      : active
-                        ? 'bg-[#E8F1FA] border-[#0E4D92] text-[#0E4D92]'
-                        : 'bg-white border-[#D1DCE5] hover:border-[#8EA3B5] text-[#102033]'
-                  }`}
-                >
-                  <span className="text-xs font-medium truncate">{item.nameRu}</span>
-                  <span className="text-[11px] font-mono tabular-nums text-[#5A6F84] shrink-0">
-                    {item.defaultWidthMeters.toFixed(1)}×{item.defaultDepthMeters.toFixed(1)} м
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-
-        {/* Каталог мебели */}
-        <section className="pt-4 border-t border-[#D1DCE5] space-y-2">
-          <h2 className="text-xs font-semibold text-[#465B70] px-1">Мебель</h2>
-          <div className="space-y-1">
-            {homeItems.map((item) => {
-              const active = !recognitionLocked && tool === 'object' && activeCatalogKind === item.kind;
-              return (
-                <button
-                  key={item.kind}
-                  type="button"
-                  disabled={recognitionLocked}
-                  title={
-                    recognitionLocked
-                      ? 'Сначала подтвердите или отмените распознавание стен'
-                      : undefined
-                  }
-                  onClick={() => onSelectCatalogKind(item.kind)}
-                  aria-pressed={active}
-                  className={`w-full px-2.5 py-2 rounded-[5px] text-left border transition-colors flex items-center justify-between gap-2 ${
-                    recognitionLocked
-                      ? 'bg-[#F5F8FA] border-[#D1DCE5] text-[#94A6B8] opacity-60 cursor-not-allowed'
-                      : active
-                        ? 'bg-[#E8F1FA] border-[#0E4D92] text-[#0E4D92]'
-                        : 'bg-white border-[#D1DCE5] hover:border-[#8EA3B5] text-[#102033]'
-                  }`}
-                >
-                  <span className="text-xs font-medium truncate">{item.nameRu}</span>
-                  <span className="text-[11px] font-mono tabular-nums text-[#5A6F84] shrink-0">
-                    {item.defaultWidthMeters.toFixed(1)}×{item.defaultDepthMeters.toFixed(1)} м
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </section>
+        {/* Каталог: сворачиваемые разделы «Торговое оборудование» и «Мебель» */}
+        {CATALOG_CATEGORIES.map((category) => (
+          <CatalogSection
+            key={category}
+            title={category}
+            items={FURNITURE_CATALOG.filter((item) => item.category === category)}
+            collapsed={collapsedCatalog[category] === true}
+            onToggle={() => toggleCatalogSection(category)}
+            tool={tool}
+            activeCatalogKind={activeCatalogKind}
+            recognitionLocked={recognitionLocked}
+            onSelectCatalogKind={onSelectCatalogKind}
+          />
+        ))}
       </div>
     </aside>
+  );
+};
+
+/** Свёрнутые разделы каталога по названию категории */
+type CatalogCollapseState = Partial<Record<CatalogCategory, boolean>>;
+
+/** Свёрнутые разделы каталога запоминаются в браузере (только UI-настройка, не часть проекта) */
+const CATALOG_COLLAPSE_STORAGE_KEY = 'roomforge.catalogCollapsed';
+
+function readCatalogCollapseState(): CatalogCollapseState {
+  try {
+    const raw = window.localStorage.getItem(CATALOG_COLLAPSE_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return {};
+    const rec = parsed as Record<string, unknown>;
+    const state: CatalogCollapseState = {};
+    for (const category of CATALOG_CATEGORIES) {
+      if (rec[category] === true) state[category] = true;
+    }
+    // Ранний формат: { retail, home }
+    if (rec.retail === true) state['Торговое оборудование'] = true;
+    if (rec.home === true) state['Мебель'] = true;
+    return state;
+  } catch {
+    return {};
+  }
+}
+
+interface CatalogSectionProps {
+  title: string;
+  hint?: string;
+  items: readonly CatalogItemSpec[];
+  collapsed: boolean;
+  onToggle: () => void;
+  tool: ToolMode;
+  activeCatalogKind: FurnitureKind | null;
+  recognitionLocked: boolean;
+  onSelectCatalogKind: (kind: FurnitureKind) => void;
+}
+
+const CatalogSection: React.FC<CatalogSectionProps> = ({
+  title,
+  hint,
+  items,
+  collapsed,
+  onToggle,
+  tool,
+  activeCatalogKind,
+  recognitionLocked,
+  onSelectCatalogKind,
+}) => {
+  const listId = React.useId();
+  // В свёрнутом разделе показываем выбранный для размещения предмет, чтобы он не «потерялся»
+  const activeItem =
+    !recognitionLocked && tool === 'object'
+      ? items.find((item) => item.kind === activeCatalogKind)
+      : undefined;
+
+  return (
+    <section className="pt-4 border-t border-[#D1DCE5] space-y-2">
+      <h2>
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={!collapsed}
+          aria-controls={listId}
+          title={collapsed ? `Показать раздел «${title}»` : `Скрыть раздел «${title}»`}
+          className="w-full flex items-center justify-between gap-2 px-1 py-0.5 rounded-[4px] text-left hover:bg-[#F5F8FA] transition-colors"
+        >
+          <span className="flex items-center gap-1.5 min-w-0">
+            <ChevronDown
+              size={14}
+              aria-hidden="true"
+              className={`shrink-0 text-[#5A6F84] transition-transform ${collapsed ? '-rotate-90' : ''}`}
+            />
+            <span className="text-xs font-semibold text-[#465B70] truncate">{title}</span>
+            <span className="text-[11px] font-mono tabular-nums text-[#8195A8] shrink-0">
+              {items.length}
+            </span>
+          </span>
+          {hint && !collapsed && (
+            <span className="text-[11px] font-normal text-[#5A6F84] whitespace-nowrap shrink-0">
+              {hint}
+            </span>
+          )}
+        </button>
+      </h2>
+
+      {collapsed ? (
+        activeItem && (
+          <p className="px-1 text-[11px] text-[#0E4D92] truncate">
+            Размещается: <span className="font-medium">{activeItem.nameRu}</span>
+          </p>
+        )
+      ) : (
+        <div id={listId} className="space-y-1">
+          {items.map((item) => {
+            const active =
+              !recognitionLocked && tool === 'object' && activeCatalogKind === item.kind;
+            return (
+              <button
+                key={item.kind}
+                type="button"
+                disabled={recognitionLocked}
+                title={
+                  recognitionLocked
+                    ? 'Сначала подтвердите или отмените распознавание стен'
+                    : `${item.nameRu} — ${item.descriptionRu}`
+                }
+                onClick={() => onSelectCatalogKind(item.kind)}
+                aria-pressed={active}
+                className={`w-full px-2.5 py-2 rounded-[5px] text-left border transition-colors flex items-center justify-between gap-2 ${
+                  recognitionLocked
+                    ? 'bg-[#F5F8FA] border-[#D1DCE5] text-[#94A6B8] opacity-60 cursor-not-allowed'
+                    : active
+                      ? 'bg-[#E8F1FA] border-[#0E4D92] text-[#0E4D92]'
+                      : 'bg-white border-[#D1DCE5] hover:border-[#8EA3B5] text-[#102033]'
+                }`}
+              >
+                <span className="text-xs font-medium truncate">{item.nameRu}</span>
+                <span className="text-[11px] font-mono tabular-nums text-[#5A6F84] shrink-0">
+                  {Number(item.defaultWidthMeters.toFixed(2))}×
+                  {Number(item.defaultDepthMeters.toFixed(2))} м
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </section>
   );
 };
