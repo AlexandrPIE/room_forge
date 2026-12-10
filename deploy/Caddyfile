@@ -1,0 +1,7 @@
+{$ROOMFORGE_DOMAIN} {
+	# Этот прокси должен быть доступен напрямую, без другого прокси перед ним.
+	# Не доверяем входящему X-Forwarded-For: сервер использует его для лимитов.
+	reverse_proxy roomforge:8080 {
+		header_up X-Forwarded-For {remote_host}
+	}
+}

@@ -1,0 +1,29 @@
+# Публичный запуск: docker compose -f docker-compose.production.yml up -d --build
+services:
+  roomforge:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      TRUST_PROXY: "1"
+    expose:
+      - "8080"
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      ROOMFORGE_DOMAIN: ${ROOMFORGE_DOMAIN:?Set ROOMFORGE_DOMAIN in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - roomforge
+
+volumes:
+  caddy_data:
+  caddy_config:
