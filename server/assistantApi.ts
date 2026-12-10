@@ -154,23 +154,23 @@ async function callModelOnce(
     const e = err as { name?: string; message?: string; code?: string; cause?: { code?: string; message?: string } };
     const code = e.cause?.code ?? e.code ?? e.cause?.message ?? e.message ?? e.name ?? 'unknown';
     console.warn(`[assistant] запрос к DeepSeek не удался: ${e.name ?? 'Error'}: ${e.message ?? ''} (cause: ${code})`);
-    throw new AssistantError(502, `Не удалось связаться с DeepSeek (${String(code).slice(0, 80)}). Проверьте доступ сервера в интернет.`, true);
+    throw new AssistantError(502, `Не удалось связаться с языковой моделью (${String(code).slice(0, 80)}). Проверьте доступ сервера в интернет.`, true);
   }
 
   if (!res.ok) {
     // Тело ошибки не пересылаем клиенту: в нём могут быть служебные подробности аккаунта
     switch (res.status) {
       case 401:
-        throw new AssistantError(502, 'Сервер не принят DeepSeek: проверьте DEEPSEEK_API_KEY.');
+        throw new AssistantError(502, 'Языковая модель не приняла ключ API сервера. Проверьте ключ.');
       case 402:
-        throw new AssistantError(502, 'На счёте DeepSeek закончились средства.');
+        throw new AssistantError(502, 'На счёте API языковой модели закончились средства.');
       case 400:
       case 422:
-        throw new AssistantError(502, `DeepSeek отклонил запрос (код ${res.status}). Проверьте DEEPSEEK_MODEL.`);
+        throw new AssistantError(502, `Языковая модель отклонила запрос (код ${res.status}). Проверьте настройки модели на сервере.`);
       case 429:
-        throw new AssistantError(429, 'DeepSeek ограничил частоту запросов. Подождите немного.', true);
+        throw new AssistantError(429, 'Языковая модель ограничила частоту запросов. Подождите немного.', true);
       default:
-        throw new AssistantError(502, `DeepSeek временно недоступен (код ${res.status}).`, true);
+        throw new AssistantError(502, `Языковая модель временно недоступна (код ${res.status}).`, true);
     }
   }
 
@@ -246,7 +246,7 @@ export async function handleAssistantRequest(
   signal?: AbortSignal,
 ): Promise<AssistantApiResponse> {
   if (!config.apiKey) {
-    return { status: 503, body: { ok: false, error: 'Ассистент не настроен: на сервере не задан DEEPSEEK_API_KEY.' } };
+    return { status: 503, body: { ok: false, error: 'Roomer не настроен: на сервере не задан ключ API.' } };
   }
   const body = (input && typeof input === 'object' ? input : {}) as { prompt?: unknown; previousSpec?: unknown };
   const prompt = typeof body.prompt === 'string' ? body.prompt.replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ' ').trim() : '';
@@ -290,7 +290,7 @@ export async function handleAssistantRequest(
     return { status: 502, body: { ok: false, error: 'Модель не смогла составить корректный план. Попробуйте описать помещения проще.' } };
   } catch (err) {
     if (err instanceof AssistantError) return { status: err.status, body: { ok: false, error: err.message } };
-    return { status: 500, body: { ok: false, error: 'Внутренняя ошибка ассистента.' } };
+    return { status: 500, body: { ok: false, error: 'Внутренняя ошибка Roomer.' } };
   }
 }
 
@@ -399,7 +399,7 @@ export function createAssistantMiddleware(config: AssistantConfig) {
       return;
     }
     if (config.apiKey && !limiter.take(clientIp(req, config.trustProxy))) {
-      sendJson(res, 429, { ok: false, error: 'Слишком много запросов к ассистенту. Подождите минуту.' });
+      sendJson(res, 429, { ok: false, error: 'Слишком много запросов к Roomer. Подождите минуту.' });
       return;
     }
     const abort = new AbortController();

@@ -33,6 +33,8 @@ interface ChatMessage {
   warnings?: string[];
   applied?: boolean;
   error?: boolean;
+  /** Текст запроса, который можно отправить повторно (для ошибок связи и сервера) */
+  retryPrompt?: string;
 }
 
 const EXAMPLE_PROMPT =
@@ -228,7 +230,13 @@ export const AssistantChat: React.FC<AssistantChatProps> = ({ onApply, softwareG
         });
       } catch (err) {
         if (ctrl.signal.aborted) push({ role: 'assistant', text: 'Запрос отменён.' });
-        else push({ role: 'assistant', text: err instanceof Error ? err.message : 'Ошибка ассистента.', error: true });
+        else
+          push({
+            role: 'assistant',
+            text: err instanceof Error ? err.message : 'Ошибка Roomer.',
+            error: true,
+            retryPrompt: text,
+          });
       } finally {
         abortRef.current = null;
         setBusy(false);
@@ -279,14 +287,23 @@ export const AssistantChat: React.FC<AssistantChatProps> = ({ onApply, softwareG
         WebkitBackdropFilter: 'blur(22px) saturate(160%)',
       };
 
+  // Тёмное стекло цвета сообщений пользователя (#102033)
+  const glassButton: React.CSSProperties = softwareGl
+    ? { background: '#102033' }
+    : {
+        background: 'linear-gradient(145deg, rgba(16,32,51,0.92), rgba(16,32,51,0.74))',
+        backdropFilter: 'blur(16px) saturate(170%)',
+        WebkitBackdropFilter: 'blur(16px) saturate(170%)',
+      };
+
   return (
     <>
       {open && (
         <div
           role="dialog"
-          aria-label="Ассистент RoomForge"
+          aria-label="Roomer — ассистент RoomForge"
           data-testid="assistant-panel"
-          className="fixed right-5 bottom-[84px] z-40 w-[380px] max-w-[calc(100vw-40px)] h-[min(620px,calc(100vh-110px))] flex flex-col rounded-[18px] border border-white/70 shadow-[0_24px_60px_-12px_rgba(16,32,51,0.38)] ring-1 ring-[#102033]/[0.08] overflow-hidden text-[#102033]"
+          className="fixed right-8 bottom-[104px] z-40 w-[380px] max-w-[calc(100vw-40px)] h-[min(620px,calc(100vh-136px))] flex flex-col rounded-[18px] border border-white/70 shadow-[0_24px_60px_-12px_rgba(16,32,51,0.38)] ring-1 ring-[#102033]/[0.08] overflow-hidden text-[#102033]"
           style={glass}
           onKeyDown={(e) => {
             if (e.key === 'Escape') setOpen(false);
@@ -297,8 +314,8 @@ export const AssistantChat: React.FC<AssistantChatProps> = ({ onApply, softwareG
               <Sparkles className="w-3.5 h-3.5" />
             </div>
             <div className="flex-1 min-w-0">
-              <div className="text-[14px] font-bold leading-tight">Ассистент</div>
-              <div className="text-[11px] text-[#102033]/55 leading-tight">DeepSeek · строит 2D-план и 3D-модель</div>
+              <div className="text-[14px] font-bold leading-tight">Roomer</div>
+              <div className="text-[11px] text-[#102033]/55 leading-tight">ИИ-ассистент · строит 2D-план и 3D-модель</div>
             </div>
             <button
               type="button"
@@ -331,7 +348,7 @@ export const AssistantChat: React.FC<AssistantChatProps> = ({ onApply, softwareG
                 data-testid="assistant-setup-hint"
                 className="rounded-[12px] border border-[#FDE68A] bg-[#FFFBEB]/90 px-3 py-2.5 text-[12px] leading-snug text-[#92400E] space-y-1.5"
               >
-                <div className="font-semibold">Ассистент не настроен: на сервере нет ключа DeepSeek.</div>
+                <div className="font-semibold">Roomer не настроен: на сервере не задан ключ API.</div>
                 <div>
                   Создайте в корне проекта файл <code className="font-mono">.env</code> по образцу{' '}
                   <code className="font-mono">.env.example</code> и впишите{' '}
@@ -365,6 +382,23 @@ export const AssistantChat: React.FC<AssistantChatProps> = ({ onApply, softwareG
                       <AssistantPlanCard message={m} onApply={() => apply(m)} />
                     ) : (
                       <span className="whitespace-pre-wrap">{m.text}</span>
+                    )}
+                    {m.error && m.retryPrompt && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          // Убираем сообщение об ошибке и исходный запрос — send() добавит его заново
+                          setMessages((prev) => {
+                            const i = prev.findIndex((x) => x.id === m.id);
+                            return i > 0 && prev[i - 1].role === 'user' ? [...prev.slice(0, i - 1), ...prev.slice(i + 1)] : prev.filter((x) => x.id !== m.id);
+                          });
+                          void send(m.retryPrompt!);
+                        }}
+                        className="mt-2 block h-7 px-3 rounded-full bg-[#102033] text-white text-[12px] font-semibold disabled:opacity-40"
+                      >
+                        Повторить
+                      </button>
                     )}
                   </div>
                 </div>
@@ -449,7 +483,7 @@ export const AssistantChat: React.FC<AssistantChatProps> = ({ onApply, softwareG
               </button>
             </form>
             <div className="mt-1.5 px-1 text-[10.5px] leading-tight text-[#102033]/45">
-              Текст запроса уходит в DeepSeek через сервер RoomForge. PDF-чертежи не отправляются.
+              Roomer передаёт текст запроса внешней языковой модели через сервер RoomForge. PDF-чертежи не отправляются.
             </div>
           </div>
         </div>
@@ -459,9 +493,10 @@ export const AssistantChat: React.FC<AssistantChatProps> = ({ onApply, softwareG
         type="button"
         onClick={() => setOpen((v) => !v)}
         data-testid="assistant-toggle"
-        aria-label={open ? 'Закрыть ассистента' : 'Открыть ассистента'}
+        aria-label={open ? 'Закрыть Roomer' : 'Открыть Roomer'}
         aria-expanded={open}
-        className="fixed right-5 bottom-5 z-40 w-[52px] h-[52px] rounded-full bg-[#102033] text-white shadow-[0_10px_30px_-6px_rgba(16,32,51,0.55)] flex items-center justify-center hover:scale-105 active:scale-95 transition-transform"
+        className="fixed right-8 bottom-8 z-40 w-[56px] h-[56px] rounded-full border border-white/20 ring-1 ring-[#102033]/20 text-white shadow-[0_12px_32px_-8px_rgba(16,32,51,0.55)] flex items-center justify-center hover:scale-105 active:scale-95 transition-transform"
+        style={glassButton}
       >
         {open ? <X className="w-5 h-5" /> : <MessageSquare className="w-5 h-5" />}
       </button>

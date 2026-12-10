@@ -461,7 +461,7 @@ export default function App() {
           clearRecognitionState();
           const res = store.applyGeneratedFloor(result.name, result.floor);
           if (!res.valid) {
-            setErrorBanner(res.error ?? 'Не удалось применить план ассистента.');
+            setErrorBanner(res.error ?? 'Не удалось применить план Roomer.');
             resolve(false);
             return;
           }
@@ -471,7 +471,7 @@ export default function App() {
           requestAnimationFrame(() => setViewFitRequest((n) => n + 1));
           const { walls, doors, windows, objects } = result.counts;
           showNotice(
-            `План ассистента применён: стен ${walls}, дверей ${doors}, окон ${windows}, предметов ${objects}. Вернуть прежний план — «Отменить» (Ctrl+Z).`,
+            `План от Roomer применён: стен ${walls}, дверей ${doors}, окон ${windows}, предметов ${objects}. Вернуть прежний план — «Отменить» (Ctrl+Z).`,
           );
           resolve(true);
         };
@@ -1811,7 +1811,7 @@ export default function App() {
       {pendingConfirm?.kind === 'assistant-plan' && (
         <ConfirmDialog
           title="Заменить текущий план?"
-          message={`План ассистента «${pendingConfirm.result.name}» заменит стены, проёмы, мебель${
+          message={`План от Roomer «${pendingConfirm.result.name}» заменит стены, проёмы, мебель${
             store.project.floor.background ? ' и PDF-подложку' : ''
           } текущего проекта. Вернуть прежний план можно кнопкой «Отменить» (Ctrl+Z).`}
           confirmLabel="Заменить план"

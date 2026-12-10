@@ -41,7 +41,13 @@ export async function requestAssistantPlan(
     });
   } catch (err) {
     if (signal?.aborted) throw err;
-    throw new Error('Нет связи с сервером RoomForge.');
+    throw new Error(
+      'Нет связи с сервером RoomForge: страница открыта, но сервер не отвечает. Проверьте, что сервер запущен (npm run dev или контейнер), и нажмите «Повторить».',
+    );
+  }
+  // Ответ не от нашего API (например, прокси вернул HTML-страницу ошибки 502/504)
+  if (!(res.headers.get('content-type') ?? '').includes('application/json')) {
+    throw new Error(`Сервер RoomForge ответил ошибкой ${res.status}. Повторите запрос чуть позже.`);
   }
   const data = (await res.json().catch(() => null)) as
     | { ok: true; kind: 'plan'; spec: unknown; warnings?: string[] }
